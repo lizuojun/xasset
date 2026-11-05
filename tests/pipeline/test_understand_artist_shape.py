@@ -1,203 +1,248 @@
 # tests/pipeline/test_understand_artist_shape.py
-"""验证 understand Stage 符合 Artist 范式：
+"""验证 understand Stage 符合 Artist 范式。
 
-- 结构是「想法 → 落地 → 校验 → (回拉)」，不是单向流水线
-- 理解侧可替换（分割器 / 标注器）
-- 约束侧确定性（几何后处理）
-- 迭代入口已预留（max_fix_iterations）
+检查：
+- 三个角色接口齐备（大脑 / 手 / 复核）
+- 技法编排生效（先验 → 执行 → 校准 → 复核）
+- 约束侧确定性
 """
 import pytest
 
 from xasset.pipeline.context import PipelineInput
 from xasset.pipeline.schemas import UnderstandOutput
 from xasset.pipeline.stage import StageInputs
-from xasset.pipeline.stages.understand.interfaces import (
-    RegionLabelResult,
+from xasset.pipeline.stages.understand.contracts import (
     RegionMask,
-    StubLabeler,
+    ReviewResult,
+    SemanticPrior,
+)
+from xasset.pipeline.stages.understand.interfaces import (
+    StubReviewer,
     StubSegmenter,
+    StubUnderstander,
 )
 from xasset.pipeline.stages.understand.scene_understand import SceneUnderstandStage
 
 
-def _inputs(**kwargs):
-    kwargs.setdefault("input_type", "text")
-    kwargs.setdefault("scene_type", "house")
-    inp = PipelineInput(**kwargs)
-    return StageInputs(inp, {})
+def _inputs(**kw):
+    kw.setdefault("input_type", "text")
+    kw.setdefault("scene_type", "house")
+    return StageInputs(PipelineInput(**kw), {})
+
+
+# ── 假实现 ──────────────────────────────────────────────────────────────
+
+class _FakeUnderstander:
+    """大脑：给出固定先验。"""
+
+    def __init__(self, count=7):
+        self.count = count
+        self.calls = 0
+
+    def understand(self, image, *, scene_type="house"):
+        self.calls += 1
+        return SemanticPrior(
+            image_kind="line_art",
+            expected_region_count=self.count,
+        )
 
 
 class _FakeSegmenter:
-    """返回一个 100x100 的实心 mask。"""
+    """手：产出 n 块固定 mask。"""
 
-    def __init__(self, n=1, size=100):
-        self._n = n
-        self._size = size
+    supported_kinds = ("drawing",)
+
+    def __init__(self, n=1, size=60):
+        self.n = n
+        self.size = size
         self.calls = 0
+        self.last_prior = None
 
-    def segment(self, image, *, input_kind="drawing"):
+    def segment(self, image, *, prior=None, input_kind="drawing"):
         self.calls += 1
+        self.last_prior = prior
         return [
-            RegionMask([[True] * self._size for _ in range(self._size)])
-            for _ in range(self._n)
+            RegionMask(
+                [[True] * self.size for _ in range(self.size)],
+                origin_px=(i * self.size, 0),
+            )
+            for i in range(self.n)
         ]
 
 
-class _FakeLabeler:
-    def __init__(self, region_type="bedroom"):
-        self._rt = region_type
+class _FakeReviewer:
+    def __init__(self, issues=None):
+        self._issues = issues or []
         self.calls = 0
 
-    def label(self, image, polygons, *, scene_type="house"):
+    def review(self, image, regions, *, scene_type="house"):
         self.calls += 1
-        return [RegionLabelResult(self._rt, confidence=0.9) for _ in polygons]
+        return ReviewResult(issues=self._issues, overall_ok=not self._issues)
 
 
-# ── Artist 结构 ─────────────────────────────────────────────────────────
+# ── 三个角色 ────────────────────────────────────────────────────────────
 
-def test_stage_declares_iteration_budget():
-    """迭代入口必须存在且当前为 1（单次求解）。"""
-    assert SceneUnderstandStage.max_fix_iterations == 1
+def test_default_brain_is_multimodal():
+    """默认用多模态大脑（LLM 不可用时内部降级为空先验）。"""
+    from xasset.pipeline.stages.understand.multimodal import MultimodalUnderstander
 
-
-def test_stage_has_artist_methods():
-    """Artist 形状的方法必须都在：出想法 / 落地 / 回拉。"""
     s = SceneUnderstandStage()
-    assert hasattr(s, "produce_idea")
-    assert hasattr(s, "realize")
-    assert hasattr(s, "refine_idea")
+    assert isinstance(s._understander, MultimodalUnderstander)
+    # 复核仍是 stub（本轮只做前置理解）
+    assert isinstance(s._reviewer, StubReviewer)
 
 
-def test_refine_idea_is_hook_not_yet_active():
-    """回拉住方法已预留，当前返回原想法（不做改动）。"""
-    s = SceneUnderstandStage()
-    ideas = [object()]
-    out = s.refine_idea(ideas, None, None)
-    assert out is ideas
+def test_can_disable_multimodal_brain():
+    s = SceneUnderstandStage(use_multimodal_brain=False)
+    assert isinstance(s._understander, StubUnderstander)
 
 
-# ── 理解侧可替换 ────────────────────────────────────────────────────────
+def test_roles_are_injectable():
+    u, seg, r = _FakeUnderstander(), _FakeSegmenter(), _FakeReviewer()
+    s = SceneUnderstandStage(understander=u, segmenter=seg, reviewer=r)
+    assert s._understander is u
+    assert s._segmenter is seg
+    assert s._reviewer is r
 
-def test_default_uses_threshold_segmenter():
-    """默认用阈值分割器（零依赖，对线条户型图有效）。"""
+
+def test_default_segmenter_is_threshold():
     from xasset.pipeline.stages.understand.segmenters import (
         ThresholdRegionSegmenter,
     )
 
-    s = SceneUnderstandStage()
-    assert isinstance(s._segmenter, ThresholdRegionSegmenter)
-    # 标注器仍是空实现（选型未定）
-    assert isinstance(s._labeler, StubLabeler)
+    assert isinstance(SceneUnderstandStage()._segmenter, ThresholdRegionSegmenter)
 
 
 def test_can_force_stub_segmenter():
-    """显式关掉阈值分割时退回空实现。"""
     s = SceneUnderstandStage(use_threshold_segmenter=False)
     assert isinstance(s._segmenter, StubSegmenter)
 
 
-def test_segmenter_and_labeler_are_injectable():
-    seg = _FakeSegmenter()
-    lab = _FakeLabeler("kitchen")
-    s = SceneUnderstandStage(segmenter=seg, labeler=lab)
-    assert s._segmenter is seg
-    assert s._labeler is lab
+# ── 技法编排 ────────────────────────────────────────────────────────────
+
+def test_technique_has_iteration_budget():
+    assert SceneUnderstandStage.max_iterations >= 1
 
 
-def test_image_route_calls_both_sides():
-    """图片路线应同时调用理解侧（分割+标注）和约束侧（几何）。"""
-    seg = _FakeSegmenter(n=1, size=100)
-    lab = _FakeLabeler("bedroom")
-    s = SceneUnderstandStage(segmenter=seg, labeler=lab)
+def test_image_route_calls_all_three_roles():
+    u, seg, r = _FakeUnderstander(), _FakeSegmenter(n=1), _FakeReviewer()
+    s = SceneUnderstandStage(understander=u, segmenter=seg, reviewer=r)
 
-    out = s.run(_inputs(input_type="image", image_url="fake://img"))
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
 
-    assert seg.calls == 1
-    assert lab.calls == 1
-    assert len(out.regions) == 1
-    assert out.regions[0].region_type == "bedroom"
+    assert u.calls >= 1
+    assert seg.calls >= 1
+    assert r.calls >= 1
+    assert isinstance(out, UnderstandOutput)
+
+
+def test_prior_passed_to_segmenter():
+    """先验必须传给手 —— 这是"在理解指导下执行"。"""
+    u, seg = _FakeUnderstander(count=3), _FakeSegmenter(n=3)
+    s = SceneUnderstandStage(understander=u, segmenter=seg)
+
+    s.run(_inputs(input_type="image", image_url="fake://x"))
+
+    assert seg.last_prior is not None
+    assert seg.last_prior.expected_region_count == 3
+
+
+def test_technique_trace_in_output():
+    s = SceneUnderstandStage(
+        understander=_FakeUnderstander(count=1),
+        segmenter=_FakeSegmenter(n=1),
+    )
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
+
+    trace = out.attrs.get("technique_trace")
+    assert trace is not None
+    assert "outcome" in trace and "iterations" in trace
+
+
+# ── 校准生效 ────────────────────────────────────────────────────────────
+
+def test_count_mismatch_detected():
+    """先验说 7 块，手给 1 块 → 校准应发现。"""
+    s = SceneUnderstandStage(
+        understander=_FakeUnderstander(count=7),
+        segmenter=_FakeSegmenter(n=1),
+    )
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
+    trace = out.attrs["technique_trace"]
+    assert trace["issues"] or trace["outcome"] != "converged"
+
+
+def test_count_match_converges():
+    s = SceneUnderstandStage(
+        understander=_FakeUnderstander(count=2),
+        segmenter=_FakeSegmenter(n=2),
+    )
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
+    assert out.attrs["technique_trace"]["outcome"] == "converged"
+
+
+def test_review_issues_recorded():
+    s = SceneUnderstandStage(
+        understander=_FakeUnderstander(count=1),
+        segmenter=_FakeSegmenter(n=1),
+        reviewer=_FakeReviewer(issues=["这块把墙吃进去了"]),
+    )
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
+    assert out.attrs["technique_trace"]["outcome"] != "converged"
 
 
 # ── 约束侧确定性 ────────────────────────────────────────────────────────
 
-def test_realize_produces_polygon_from_mask():
-    """约束侧应把 mask 落成米制多边形。"""
-    n = 50
-    mask = [[True] * n for _ in range(n)]
-    ideas = [type("I", (), {"mask": RegionMask(mask), "region_type": "bedroom",
-                            "confidence": 1.0, "scale": None})()]
-    s = SceneUnderstandStage()
-    inp = PipelineInput(input_type="image", scene_type="house")
+def test_sketch_to_regions_is_deterministic():
+    s = SceneUnderstandStage(
+        understander=_FakeUnderstander(count=1),
+        segmenter=_FakeSegmenter(n=1),
+    )
+    inp = PipelineInput(input_type="image", scene_type="house",
+                        image_url="fake://x")
 
-    out = s.realize(ideas, inp, input_kind="drawing")
+    sketch = s.sketch("fake://x", inp, SemanticPrior(),
+                      input_kind="drawing", image_height_px=100)
+    a = s._sketch_to_regions(sketch, inp, 100)
+    b = s._sketch_to_regions(sketch, inp, 100)
+
+    assert [r.boundary.points for r in a] == [r.boundary.points for r in b]
+
+
+def test_regions_have_positive_area():
+    s = SceneUnderstandStage(
+        understander=_FakeUnderstander(count=1),
+        segmenter=_FakeSegmenter(n=1, size=60),
+    )
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
+    assert len(out.regions) >= 1
+    assert all(r.area > 0 for r in out.regions)
+
+
+# ── 其他路线 ────────────────────────────────────────────────────────────
+
+def test_scene_vector_route_works():
+    sv = {"rooms": [{"id": "r1", "type": "bedroom",
+                     "floor": [[0, 0], [4, 0], [4, 4], [0, 4]], "height": 2.8}]}
+    out = SceneUnderstandStage().run(_inputs(scene_vector=sv))
     assert len(out.regions) == 1
-    assert len(out.regions[0].boundary.points) >= 3
-    assert out.regions[0].area > 0
-
-
-def test_realize_is_deterministic():
-    """同一输入两次落地，结果必须完全一致（约束侧必须是确定性的）。"""
-    n = 40
-    mask = [[True] * n for _ in range(n)]
-    ideas = [type("I", (), {"mask": RegionMask(mask), "region_type": "kitchen",
-                            "confidence": 1.0, "scale": None})()]
-    s = SceneUnderstandStage()
-    inp = PipelineInput(input_type="image", scene_type="house")
-
-    a = s.realize(ideas, inp, input_kind="drawing")
-    b = s.realize(ideas, inp, input_kind="drawing")
-
-    assert a.regions[0].boundary.points == b.regions[0].boundary.points
-    assert a.regions[0].area == b.regions[0].area
-
-
-# ── 输入类型影响几何策略 ────────────────────────────────────────────────
-
-def test_drawing_route_orthogonalizes():
-    """图纸路线应开启正交化。"""
-    n = 60
-    mask = [[True] * n for _ in range(n)]
-    ideas = [type("I", (), {"mask": RegionMask(mask), "region_type": "bedroom",
-                            "confidence": 1.0, "scale": None})()]
-    s = SceneUnderstandStage()
-    inp = PipelineInput(input_type="image", scene_type="house")
-
-    out = s.realize(ideas, inp, input_kind="drawing")
-    assert len(out.regions) == 1
-
-
-def test_photo_route_skips_orthogonalize():
-    """实景路线不应正交化（真实墙角未必垂直）。"""
-    n = 60
-    mask = [[True] * n for _ in range(n)]
-    ideas = [type("I", (), {"mask": RegionMask(mask), "region_type": "bedroom",
-                            "confidence": 1.0, "scale": None})()]
-    s = SceneUnderstandStage()
-    inp = PipelineInput(input_type="image", scene_type="house")
-
-    out = s.realize(ideas, inp, input_kind="photo")
-    assert len(out.regions) == 1
-
-
-# ── SceneVector 路线不受影响 ────────────────────────────────────────────
-
-def test_scene_vector_route_still_works():
-    """结构化输入路线不走视觉，直接解析。"""
-    sv = {
-        "rooms": [
-            {"id": "r1", "type": "bedroom",
-             "floor": [[0, 0], [4, 0], [4, 4], [0, 4]], "height": 2.8}
-        ]
-    }
-    s = SceneUnderstandStage()
-    out = s.run(_inputs(scene_vector=sv))
-
-    assert isinstance(out, UnderstandOutput)
-    assert len(out.regions) == 1
-    assert out.regions[0].region_id == "r1"
     assert out.regions[0].area == pytest.approx(16.0)
 
 
-def test_empty_input_returns_empty_output():
-    out = SceneUnderstandStage().run(_inputs())
-    assert out.regions == []
+def test_empty_input_returns_empty():
+    assert SceneUnderstandStage().run(_inputs()).regions == []
+
+
+def test_understander_failure_does_not_block():
+    """大脑不可用不应阻断流程（降级为无先验）。"""
+
+    class _Broken:
+        def understand(self, image, *, scene_type="house"):
+            raise RuntimeError("LLM 挂了")
+
+    s = SceneUnderstandStage(
+        understander=_Broken(),
+        segmenter=_FakeSegmenter(n=1),
+    )
+    out = s.run(_inputs(input_type="image", image_url="fake://x"))
+    assert isinstance(out, UnderstandOutput)

@@ -74,7 +74,15 @@ class ThresholdRegionSegmenter:
 
     这是 `RegionSegmenter` 协议的一个**具体实现**。
     换成 SAM 或其它模型时，只需实现同样接口，Stage 代码不用改。
+
+    **能力边界（必须明确）**：
+        只对"墙是深色、空间是浅色、房间被墙封闭"的线条图纸有效。
+        彩色图纸、手绘草图、实景照片**都不可用**。
+        换图类型时必须换实现，不能指望调参数解决。
     """
+
+    #: 本分割器能处理的输入类型（Stage 据此决定是否可用）
+    supported_kinds = ("drawing",)
 
     def __init__(self, config: SegmenterConfig | None = None) -> None:
         self._config = config or SegmenterConfig()
@@ -83,9 +91,20 @@ class ThresholdRegionSegmenter:
         self,
         image,
         *,
+        prior=None,
         input_kind: str = "drawing",
     ) -> list[RegionMask]:
-        """对图片做阈值分割，返回每块封闭空间为一个 RegionMask。"""
+        """对图片做阈值分割，返回每块封闭空间为一个 RegionMask。
+
+        Parameters
+        ----------
+        prior : SemanticPrior | None
+            大脑的先验。**当前实现只用它做记录，不改变分割行为**——
+            因为阈值分割的假设太强，先验能指导的余地很小。
+            将来接入更强分割器时才真正利用先验（如重点区域搜索）。
+        input_kind : str
+            输入类型。本分割器只支持 "drawing"。
+        """
         gray = self._load_gray(image)
         if not gray:
             return []

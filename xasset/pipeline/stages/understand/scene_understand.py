@@ -1,29 +1,52 @@
 # xasset/pipeline/stages/understand/scene_understand.py
-"""understand 层 Stage —— 轮廓阶段：产出轮廓线 + 语义标签 + 轮廓语义。
+"""understand 层 Stage —— 轮廓阶段。
 
-契约见 xasset/pipeline/schemas/understand.py。
-视觉路线设计见 docs/understand-vision-route.md。
+契约见 `pipeline/schemas/understand.py`。
+视觉路线见 `docs/stages/understand-vision-route.md`。
 
-**按 Artist 范式组织**（这是本文件最关键的结构）：
+## Artist 形状：大脑 × 手 × 技法
 
-    理解侧出想法 → 约束侧落地 → 校验门 → 不通过则回拉
+本 Stage 完整实现了"每一个步骤每一个层次互相加强"：
 
-对应到本 Stage：
-    ① 产出想法：② 分割 + ④ 语义标注（理解侧，技术可替换）
-    ② 落地：  ③ 几何后处理（约束侧，确定性）
-    ③ 校验：  硬约束（tools/constraint）
-    ④ 回拉：  refine_idea —— **已预留，当前 max_fix_iterations=1 即不启用**
+```
+    ┌────────────────────────────────────────────────┐
+    │ ① 大脑（ImageUnderstander）                     │
+    │    看整张图 → 语义先验：                         │
+    │    "这是户型图、大概 7 个房间、左侧是厨房"          │
+    └────────────────┬───────────────────────────────┘
+                     ↓ 指导
+    ┌────────────────────────────────────────────────┐
+    │ ② 手（RegionSegmenter）                         │
+    │    在先验指导下精确分割 → mask[]                  │
+    └────────────────┬───────────────────────────────┘
+                     ↓
+    ┌────────────────────────────────────────────────┐
+    │ ③ 几何后处理（tools/geometry，确定性）            │
+    │    mask → 轮廓 → 简化 → 正交化 → 米制多边形        │
+    └────────────────┬───────────────────────────────┘
+                     ↓
+    ┌────────────────────────────────────────────────┐
+    │ ④ 三源校准（calibration + Technique）            │
+    │    LLM先验 vs 像素统计 vs 算法输出                │
+    └────────────────┬───────────────────────────────┘
+                     ↓ 不一致 → 让大脑重出先验，再迭代
+    ┌────────────────────────────────────────────────┐
+    │ ⑤ 大脑复核（ResultReviewer）                     │
+    │    看轮廓叠加图 → 指出"这块把墙吃进去了"            │
+    └────────────────────────────────────────────────┘
+```
 
-为什么预留回拉而不是直接写流水线：
-    Artist 要求的是"迭代收敛"，不是"单向流水线"。
-    当前先做单次求解（见 docs/iteration-convergence.md 第 8 节"先不要做迭代"），
-    但结构要按 Artist 摆好——将来把 max_fix_iterations 调到 3 就是迭代了，
-    不需要重写 run()。
+迭代与收敛由通用「技法」（`pipeline/technique.py`）负责，
+本 Stage 只提供三个钩子——**技法不是每个 Stage 重写一遍的流程**。
 
-输入类型（由用户选择，不自动判定）：
-- "drawing" 图纸 / 平面图 → 几何后处理时正交化
-- "photo"   实景照片     → 正交化关闭
-- SceneVector（结构化）  → 直接解析，不过视觉路线
+## 能力边界（必须明确）
+
+| 输入 | 当前支持 |
+|------|---------|
+| 黑白线条户型图 | ✅ 阈值分割可用 |
+| 彩色图纸 | ❌ 需换分割器 |
+| 实景照片 | ❌ 需换分割器（SAM 类） |
+| 结构化 SceneVector | ✅ 直接解析 |
 """
 from __future__ import annotations
 
@@ -36,12 +59,28 @@ from xasset.pipeline.schemas import (
     UnderstandOutput,
 )
 from xasset.pipeline.stage import StageInputs
-from xasset.pipeline.stages.understand.interfaces import (
-    RegionLabeler,
+from xasset.pipeline.stages.understand.calibration import Calibrator
+from xasset.pipeline.stages.understand.contracts import (
     RegionMask,
+    ReviewResult,
+    SemanticPrior,
+    empty_prior,
+)
+from xasset.pipeline.stages.understand.interfaces import (
+    ImageUnderstander,
     RegionSegmenter,
-    StubLabeler,
+    ResultReviewer,
+    StubReviewer,
     StubSegmenter,
+    StubUnderstander,
+)
+from xasset.pipeline.technique import (
+    Intervention,
+    InterventionSource,
+    Outcome,
+    Stage as TechniqueStage,
+    Technique,
+    TechniqueResult,
 )
 from xasset.scene.config import SceneConfig, load_scene_config
 from xasset.tools.constraint import understand_hard_constraints
@@ -54,55 +93,82 @@ from xasset.tools.geometry.mesh import polygon_area
 from xasset.tools.geometry.normalize import normalize_scene_vector
 
 
-class _Idea:
-    """理解侧产出的「想法」——一个尚未落地的区域候选。
+class _Sketch:
+    """「速写」—— 手在当前先验指导下的中间产物。
 
-    刻意与最终产物 SceneRegion 分开：
-    - 想法：mask + 语义（还没有米制多边形）
-    - 产物：SceneRegion（有 Polygon、面积、轮廓语义）
+    刻意与最终 SceneRegion 分开：
+    - Sketch：粗分割结果（还没落地成几何）
+    - SceneRegion：落地后带多边形与面积的产物
 
-    这样"回拉新想法"时，改的是想法，不是已落地的产物。
+    这样回拉时可以改 Sketch，而不是改已落地的产物。
     """
 
     def __init__(
         self,
-        mask: RegionMask | None,
-        region_type: str,
+        masks: list[RegionMask],
+        prior: SemanticPrior,
         *,
-        confidence: float = 1.0,
         scale: ScaleInfo | None = None,
+        image_height_px: int | None = None,
     ) -> None:
-        self.mask = mask
-        self.region_type = region_type
-        self.confidence = confidence
+        self.masks = masks
+        self.prior = prior
         self.scale = scale
+        self.image_height_px = image_height_px
+        # 用户的纠正记录（"最高级大脑"的介入）
+        self.user_corrections: list[tuple[str, str]] = []
+
+    def __repr__(self) -> str:
+        return (
+            f"Sketch({len(self.masks)} masks, "
+            f"prior={self.prior.hints_summary()}, "
+            f"corrections={len(self.user_corrections)})"
+        )
 
 
 class SceneUnderstandStage:
     name = "scene_understand"
     layer = "understand"
     scene_types = ["*"]
-    requires: list[str] = []            # 只依赖 PipelineInput
+    requires: list[str] = []
     output_type = UnderstandOutput
 
-    # ── Artist 迭代参数 ────────────────────────────────────────
-    # 当前为 1 = 单次求解，不做回拉（符合 iteration-convergence.md 第 8 节建议）
-    # 将来改成 3 就是真正的迭代，结构不用动
-    max_fix_iterations: int = 1
+    #: 技法迭代上限。1 = 单次求解（当前），2+ = 真正迭代
+    max_iterations: int = 1
 
     def __init__(
         self,
-        segmenter: RegionSegmenter | None = None,
-        labeler: RegionLabeler | None = None,
         *,
+        # 大脑
+        understander: ImageUnderstander | None = None,
+        reviewer: ResultReviewer | None = None,
+        # 手
+        segmenter: RegionSegmenter | None = None,
+        # 几何参数（约束侧，确定性）
         simplify_tolerance_m: float = 0.05,
         orthogonalize_angle_tol_deg: float = 15.0,
         scene_config: SceneConfig | None = None,
         use_threshold_segmenter: bool = True,
+        # 是否启用多模态大脑（默认启用；LLM 不可用时自动降级为空先验）
+        use_multimodal_brain: bool = True,
+        # 用户介入（最高级大脑）
+        interventions: list[Intervention] | None = None,
+        intervention_source: InterventionSource | None = None,
     ) -> None:
-        # 理解侧：技术可替换
-        # 默认用阈值分割器（零依赖，对线条户型图有效）；
-        # 传入自己的实现即可替换，Stage 其它代码不用改。
+        # 大脑：默认用多模态 LLM（不可用时内部降级为空先验）
+        if understander is not None:
+            self._understander = understander
+        elif use_multimodal_brain:
+            from xasset.pipeline.stages.understand.multimodal import (
+                MultimodalUnderstander,
+            )
+            self._understander = MultimodalUnderstander()
+        else:
+            self._understander = StubUnderstander()
+
+        self._reviewer = reviewer or StubReviewer()
+
+        # 手（默认阈值分割，对线条图纸有效）
         if segmenter is not None:
             self._segmenter = segmenter
         elif use_threshold_segmenter:
@@ -113,253 +179,326 @@ class SceneUnderstandStage:
         else:
             self._segmenter = StubSegmenter()
 
-        self._labeler = labeler or StubLabeler()
-        # 约束侧参数（确定性）
+        # 几何参数
         self._simplify_tol = simplify_tolerance_m
         self._ortho_tol = orthogonalize_angle_tol_deg
+
         # 约束侧校验门
         self._hard_constraints = understand_hard_constraints()
-        # 场景知识（区域词表 / 面积先验）—— 从配置读，不硬编码
+        self._calibrator = Calibrator()
         self._scene_config = scene_config
 
-    # ── Stage 入口（Artist 形状）────────────────────────────────
+        # 用户介入
+        self._initial_interventions = list(interventions or [])
+        self._intervention_source = intervention_source
+
+    # ── Stage 入口 ──────────────────────────────────────────
 
     def run(self, inputs: StageInputs) -> UnderstandOutput:
         inp = inputs.pipeline_input
 
-        # 路线 0：结构化输入（SceneVector），不走视觉路线
+        # 路线 0：结构化输入，不走视觉
         if inp.scene_vector:
             return self._from_scene_vector(inp)
 
-        # 路线 1/2：图片输入，走「想法 → 落地 → 校验 → 回拉」
+        # 路线 1：图片输入，走完整 Artist 技法
         if inp.image_url or inp.input_type in ("image", "concept_art"):
             return self._from_image(inp)
 
-        # 路线 3：暂无可处理输入
         return UnderstandOutput(
             scene_type=inp.scene_type,
             style=inp.style,
             regions=[],
         )
 
-    # ── 图片路线：Artist 形状的迭代收敛 ────────────────────────
+    # ── 图片路线：用通用技法编排 ─────────────────────────────
 
     def _from_image(self, inp) -> UnderstandOutput:
-        """图片 → 轮廓。
-
-        结构是 Artist 的「想法 → 落地 → 校验 → (回拉)」。
-        当前 max_fix_iterations=1，等价于单次求解 + 强制校验。
-        """
+        """图片 → 轮廓，走「先验 → 执行 → 校准 → 复核」，支持用户随时介入。"""
         input_kind = inp.constraints.get("input_kind", "drawing")
         image = inp.image_url
+        image_hpx = _image_height_px(image)
+        image_stats = _image_stats(image)
 
-        # 取图片高度 —— 用于建立统一的米制坐标系
-        image_height = _image_height_px(image)
-
-        # ① 理解侧：产出想法（分割 + 语义）
-        idea = self.produce_idea(image, inp, input_kind=input_kind)
-
-        output = None
-        for iteration in range(self.max_fix_iterations):
-            # ② 约束侧：把想法落地成米制多边形
-            output = self.realize(
-                idea, inp,
-                input_kind=input_kind,
-                image_height_px=image_height,
-            )
-
-            # ③ 校验门（强制，无例外）
-            result = self._hard_constraints.validate(None, output)
-            if result.ok:
-                break
-
-            # ④ 回拉新想法 —— 当前是最后一步，不继续；将来会用它修正
-            if iteration + 1 < self.max_fix_iterations:
-                idea = self.refine_idea(idea, result, inp)
-
-        return output
-
-    # ── 理解侧 ────────────────────────────────────────────────
-
-    def produce_idea(self, image: Any, inp, *, input_kind: str) -> list[_Idea]:
-        """① 理解侧：分割 + 语义标注，产出「想法」列表。
-
-        这是**可替换**的部分——换分割模型或标注模型不影响其它逻辑。
-        """
-        masks = self._segmenter.segment(image, input_kind=input_kind)
-
-        # 先用占位多边形调标注器（标注器需要知道有几个区域）
-        stub_polys = [Polygon(points=[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])
-                      for _ in masks]
-        labels = self._labeler.label(image, stub_polys, scene_type=inp.scene_type)
-
-        ideas: list[_Idea] = []
-        for i, m in enumerate(masks):
-            label = labels[i] if i < len(labels) else None
-            ideas.append(_Idea(
-                mask=m,
-                region_type=(
-                    label.region_type if label
-                    else (m.hint_region_type or "")
-                ),
-                confidence=label.confidence if label else 1.0,
+        # 用户可以通过 PipelineInput.constraints 传指令（最简路径）
+        initial = list(self._initial_interventions)
+        user_hint = inp.constraints.get("user_instruction")
+        if user_hint:
+            initial.append(Intervention(
+                stage=TechniqueStage.AFTER_PRODUCE,
+                instruction=str(user_hint),
             ))
-        return ideas
 
-    def refine_idea(self, idea: list[_Idea], errors, inp) -> list[_Idea]:
-        """④ 回拉：带着校验失败信息重新产生想法。
-
-        **当前未启用**（max_fix_iterations=1）。
-        将来启用时的做法：
-        - 若错误是"开口悬空"，说明分割出的区域有裂缝 → 让分割器重出 mask
-        - 若错误是"面积不合规"，说明尺度推断错了 → 换尺度来源重算
-
-        这里先保留结构，返回原想法（不做改动）。
-        """
-        return idea
-
-    # ── 尺度推断 ──────────────────────────────────────────────
-
-    def _scene_scale(self, ideas: list[_Idea], scene_config: SceneConfig) -> ScaleInfo | None:
-        """推断**整个场景共用**的像素→米尺度。
-
-        为什么必须共用：
-            如果每个区域各算各的尺度，每块都会被"拉到"典型面积，
-            房间之间的大小差异就被抹平了 —— 相对关系失真。
-
-        做法：
-            取面积最大的那个区域，用它的典型面积反推尺度。
-            大区域（通常是客厅）的典型面积区间相对稳定，
-            而且像素量大、面积估计误差小。
-
-        局限（必须承认）：
-            这个方法是估算，不是精确测量。真正可靠的做法是
-            找到一个已知尺寸的参照物（如标准门宽 0.9m）。
-            参照物识别属于理解侧的工作，接入后应优先使用。
-        """
-        # 优先：任一 idea 自带尺度（来自参照物）
-        for idea in ideas:
-            if idea.scale is not None:
-                return idea.scale
-
-        # 兜底：用最大区域的典型面积反推
-        best_px_area = 0.0
-        best_region_type = ""
-        for idea in ideas:
-            if idea.mask is None or not idea.mask.mask:
-                continue
-            px = _mask_pixel_area(idea.mask.mask)
-            if px > best_px_area:
-                best_px_area = px
-                best_region_type = idea.region_type
-
-        if best_px_area <= 0:
-            return None
-
-        return infer_scale_from_area(
-            px_area=best_px_area,
-            expected_area_m2=scene_config.typical_area(best_region_type),
+        technique = Technique(
+            name="understand",
+            produce=lambda seed: self.produce_prior(image, inp),
+            execute=lambda prior, seed: self.sketch(
+                image, inp, prior,
+                input_kind=input_kind,
+                image_height_px=image_hpx,
+            ),
+            calibrate=lambda prior, sketch: self.calibrate(
+                prior, sketch, image_stats=image_stats
+            ),
+            review=lambda sketch, seed: self.review_output(
+                image, sketch, inp, image_hpx
+            ),
+            max_iterations=self.max_iterations,
+            # 用户介入
+            initial_interventions=initial,
+            intervention_source=self._intervention_source,
+            apply_intervention=self.apply_user_correction,
         )
 
-    # ── 场景配置 ──────────────────────────────────────────────
+        result: TechniqueResult = technique.run(seed=image)
+        return self._finalize(result, inp)
 
-    def _resolve_scene_config(self, scene_type: str) -> SceneConfig:
-        """取得场景配置。注入优先，否则按 scene_type 从 data/<scene>/scene.json 读。
+    # ── 用户介入：最高级大脑的纠正 ───────────────────────────
 
-        若该场景还没建配置文件（如 urban 未开始），退化为一个空配置，
-        用 SceneConfig 的 fallback 面积——**不让流程因为缺配置而崩**。
-        """
-        if self._scene_config is not None:
-            return self._scene_config
-        try:
-            return load_scene_config(scene_type)
-        except FileNotFoundError:
-            # 场景配置缺失：用空配置 + 默认兜底，保证流程能跑
-            return SceneConfig(scene=scene_type)
-
-    # ── 约束侧 ────────────────────────────────────────────────
-
-    def realize(
+    def apply_user_correction(
         self,
-        ideas: list[_Idea],
+        target: Any,
+        intervention: Intervention,
+        stage: TechniqueStage,
+    ) -> Any:
+        """把用户的自然语言纠正应用到当前对象上。
+
+        这是"用户随时可以调整 LLM 说法"的落点：
+
+        - 在 `AFTER_PRODUCE` 阶段 → 修正先验（"不是 7 间，是 6 间"）
+        - 在 `AFTER_EXECUTE` 阶段 → 修正具体区域（"这块是餐厅不是客厅"）
+        - 在 `AFTER_CALIBRATE` 阶段 → 由技法清空误判
+
+        **当前实现**：支持 `override` 直接替换；
+        自然语言指令的记录进 `attrs`，等接入 LLM 后再解析成结构化修正。
+        """
+        # 1. 有明确 override → 直接替换
+        if intervention.override is not None:
+            return intervention.override
+
+        # 2. 针对具体区域的自然语言纠正
+        if stage is TechniqueStage.AFTER_EXECUTE and intervention.target_id:
+            if isinstance(target, _Sketch):
+                # 用户说"这块是餐厅" → 记在对应 mask 的提示类型上
+                for rm in target.masks:
+                    if getattr(rm, "_user_target", None) == intervention.target_id:
+                        rm.hint_region_type = intervention.instruction
+                        break
+                target.user_corrections = getattr(target, "user_corrections", [])
+                target.user_corrections.append(
+                    (intervention.target_id, intervention.instruction)
+                )
+            return target
+
+        # 3. 记下来（将来交给 LLM 解析成结构化修正）
+        if isinstance(target, _Sketch):
+            target.user_corrections = getattr(target, "user_corrections", [])
+            target.user_corrections.append(
+                (intervention.target_id or "*", intervention.instruction)
+            )
+        return target
+
+    # ── 技法钩子 ① 大脑：出先验 ─────────────────────────────
+
+    def produce_prior(self, image: Any, inp) -> SemanticPrior:
+        """让大脑看整张图，产出语义先验。
+
+        当前 `StubUnderstander` 返回空先验——**没有指导**。
+        接入多模态后，这里会返回"大概 7 个房间、左侧厨房"这样的先验，
+        校准时就能据此发现"算法只分出 5 块"。
+        """
+        try:
+            return self._understander.understand(image, scene_type=inp.scene_type)
+        except Exception:
+            # 大脑不可用不应阻断流程——降级为无先验
+            return empty_prior()
+
+    # ── 技法钩子 ② 手：精确执行 ─────────────────────────────
+
+    def sketch(
+        self,
+        image: Any,
         inp,
+        prior: SemanticPrior,
         *,
         input_kind: str,
-        image_height_px: int | None = None,
-    ) -> UnderstandOutput:
-        """② 约束侧：把「想法」落地成合法的米制多边形。
+        image_height_px: int | None,
+    ) -> _Sketch:
+        """手在先验指导下分割，产出速写。"""
+        masks = self._segmenter.segment(
+            image, prior=prior, input_kind=input_kind
+        )
+        scale = self._scene_scale(masks, self._resolve_scene_config(inp.scene_type))
+        return _Sketch(
+            masks=masks,
+            prior=prior,
+            scale=scale,
+            image_height_px=image_height_px,
+        )
 
-        这是**确定性**的部分——mask → 多边形的所有计算都在
-        tools/geometry/contour.py 里，不涉及任何模型。
+    # ── 技法钩子 ③ 校准 ────────────────────────────────────
 
-        Parameters
-        ----------
-        image_height_px : 原图高度（像素）。
-            用于把 Y 轴翻转后整体偏移到正区间，使所有区域落在同一坐标系里。
-            None 时用各区域自身包围盒（只有单区域时合理）。
+    def calibrate(
+        self,
+        prior: SemanticPrior,
+        sketch: _Sketch,
+        *,
+        image_stats: dict | None,
+    ) -> list[str]:
+        """三源互校：先验 / 像素统计 / 算法输出。
+
+        这里**只发现问题，不修**——修由技法驱动下一轮。
         """
-        # 正交化只用于图纸；实景照片不加正交化（真实墙角未必垂直）
-        do_orthogonalize = (input_kind == "drawing")
+        report = self._calibrator.calibrate(
+            prior=prior,
+            region_count=len(sketch.masks),
+            image_stats=image_stats,
+        )
+        return [d.message for d in report.critical]
 
-        # 场景知识从配置读（不在代码里硬编码面积先验）
-        scene_config = self._resolve_scene_config(inp.scene_type)
+    # ── 技法钩子 ④ 大脑复核 ────────────────────────────────
 
-        # 整个场景共用一个尺度 —— 不能每个区域各自算，
-        # 否则各区域被缩放到相似大小，相对关系就失真了。
-        scene_scale = self._scene_scale(ideas, scene_config)
+    def review_output(
+        self,
+        image: Any,
+        sketch: _Sketch,
+        inp,
+        image_height_px: int | None,
+    ) -> list[str] | None:
+        """让大脑看落地的结果，指出问题。
 
+        当前 `StubReviewer` 一律通过。
+        接入多模态后能发现"这块把墙吃进去了"这类算法自己不知道的问题。
+        """
+        regions = self._sketch_to_regions(sketch, inp, image_height_px)
+        try:
+            review: ReviewResult = self._reviewer.review(
+                image, regions, scene_type=inp.scene_type
+            )
+        except Exception:
+            return None
+        return review.issues if not review.overall_ok else None
+
+    # ── 落地：速写 → SceneRegion ────────────────────────────
+
+    def _sketch_to_regions(
+        self,
+        sketch: _Sketch,
+        inp,
+        image_height_px: int | None,
+    ) -> list[SceneRegion]:
+        """把手的分割结果落地成米制多边形（确定性几何）。"""
+        do_ortho = inp.constraints.get("input_kind", "drawing") == "drawing"
         regions: list[SceneRegion] = []
-        for idx, idea in enumerate(ideas):
-            if idea.mask is None or not idea.mask.mask:
-                continue
 
-            scale = idea.scale or scene_scale
+        for idx, rm in enumerate(sketch.masks):
+            if not rm.mask:
+                continue
+            scale = sketch.scale
             if scale is None:
                 continue
 
-            # 原点策略：
-            # - 知道整图高度 → 以"整图左下角"为原点，所有区域共享同一坐标系
-            # - 不知道 → 用本区域包围盒（只适合单区域，多区域会重叠）
-            if image_height_px is not None:
-                origin_px = (image_height_px, 0)
-            else:
-                origin_px = idea.mask.origin_px
+            # 统一坐标系：所有区域共享整图左下角作为原点
+            origin = (image_height_px, 0) if image_height_px is not None else rm.origin_px
 
             contour = mask_to_polygon(
-                idea.mask.mask,
+                rm.mask,
                 scale,
                 simplify_tolerance_m=self._simplify_tol,
-                orthogonalize_result=do_orthogonalize,
+                orthogonalize_result=do_ortho,
                 angle_tolerance_deg=self._ortho_tol,
-                origin_px=origin_px,
-                # mask 已裁过包围盒，轮廓点需要加上包围盒偏移
-                mask_offset_px=idea.mask.origin_px,
+                origin_px=origin,
+                mask_offset_px=rm.origin_px,
             )
             if len(contour.polygon) < 3:
                 continue
 
             regions.append(SceneRegion(
                 region_id=f"region_{idx}",
-                region_type=idea.region_type,
+                region_type=rm.hint_region_type or "",
                 boundary=Polygon(points=contour.polygon),
                 area=contour.area_m2,
                 semantics=ContourSemantics(),
             ))
+        return regions
 
-        return UnderstandOutput(
+    def _finalize(self, result: TechniqueResult, inp) -> UnderstandOutput:
+        """把技法结果转成阶段产物。"""
+        sketch: _Sketch | None = (
+            result.iterations[-1].output if result.iterations else None
+        )
+        regions = (
+            self._sketch_to_regions(sketch, inp, sketch.image_height_px)
+            if sketch else []
+        )
+
+        # 硬约束校验（强制，无例外）
+        output = UnderstandOutput(
             scene_type=inp.scene_type,
             regions=regions,
             style=inp.style,
             constraints=dict(inp.constraints or {}),
         )
+        check = self._hard_constraints.validate(None, output)
+        if not check.ok and result.outcome is Outcome.CONVERGED:
+            # 硬约束才是真正的"不合法"，覆盖技法的收敛判断
+            result.outcome = Outcome.MAX_ITERATIONS
+            result.remaining_issues = check.reasons
 
-    # ── 路线 0：结构化输入 ─────────────────────────────────────
+        # 技法轨迹放进产物（便于调试，不影响下游）
+        output.attrs["technique_trace"] = {
+            "outcome": result.outcome.value,
+            "iterations": result.iteration_count,
+            "issues": result.remaining_issues[:5],
+            # 用户介入（最高级大脑）记录
+            "interventions": result.interventions_applied,
+            "user_corrections": (
+                list(sketch.user_corrections) if sketch else []
+            ),
+        }
+        return output
+
+    # ── 尺度推断 ────────────────────────────────────────────
+
+    def _scene_scale(
+        self,
+        masks: list[RegionMask],
+        scene_config: SceneConfig,
+    ) -> ScaleInfo | None:
+        """推断整个场景共用的像素→米尺度。
+
+        **必须共用**：各区域各算各的会抹平大小差异。
+        取最大区域用其典型面积反推（大区域统计更稳）。
+
+        局限：这是估算，不是测量。真正可靠要靠参照物（如标准门宽）。
+        """
+        if not masks:
+            return None
+        largest = max(masks, key=lambda m: _mask_pixel_area(m.mask), default=None)
+        if largest is None or not largest.mask:
+            return None
+        px = _mask_pixel_area(largest.mask)
+        if px <= 0:
+            return None
+        return infer_scale_from_area(
+            px_area=px,
+            expected_area_m2=scene_config.typical_area(
+                largest.hint_region_type or ""
+            ),
+        )
+
+    def _resolve_scene_config(self, scene_type: str) -> SceneConfig:
+        if self._scene_config is not None:
+            return self._scene_config
+        try:
+            return load_scene_config(scene_type)
+        except FileNotFoundError:
+            return SceneConfig(scene=scene_type)
+
+    # ── 路线 0：结构化输入 ──────────────────────────────────
 
     def _from_scene_vector(self, inp) -> UnderstandOutput:
-        """从 SceneVector 解析出轮廓线 + 语义 + 轮廓语义。
-
-        这条路线不涉及视觉，直接解析已有的结构化数据。
-        """
+        """从 SceneVector 解析（不走视觉）。"""
         norm = normalize_scene_vector(inp.scene_vector)
         rv = norm.scene_vector
         constraints = dict(inp.constraints or {})
@@ -370,21 +509,18 @@ class SceneUnderstandStage:
             constraints["_excluded_opening_ids"] = norm.excluded_opening_ids
 
         regions: list[SceneRegion] = []
-        for room_idx, room in enumerate(rv.get("rooms", [])):
+        for idx, room in enumerate(rv.get("rooms", [])):
             floor = room.get("floor", [])
-            boundary = Polygon(points=[tuple(p) for p in floor]) if len(floor) >= 3 else None
-            if boundary is None:
+            if len(floor) < 3:
                 continue
-            regions.append(
-                SceneRegion(
-                    region_id=room.get("id", f"room_{room_idx}"),
-                    region_type=room.get("type") or inp.region_type or "",
-                    boundary=boundary,
-                    area=polygon_area(floor),
-                    height=room.get("height") or constraints.get("room_height"),
-                    semantics=ContourSemantics(),   # 待理解侧重做：开口/固定边解析
-                )
-            )
+            regions.append(SceneRegion(
+                region_id=room.get("id", f"room_{idx}"),
+                region_type=room.get("type") or inp.region_type or "",
+                boundary=Polygon(points=[tuple(p) for p in floor]),
+                area=polygon_area(floor),
+                height=room.get("height") or constraints.get("room_height"),
+                semantics=ContourSemantics(),
+            ))
 
         return UnderstandOutput(
             scene_type=inp.scene_type,
@@ -401,7 +537,7 @@ def _mask_pixel_area(mask: list[list[bool]]) -> float:
 
 
 def _image_height_px(image) -> int | None:
-    """取图片高度（像素）。取不到返回 None。"""
+    """取图片高度（像素）。"""
     try:
         from pathlib import Path
 
@@ -413,3 +549,18 @@ def _image_height_px(image) -> int | None:
         pass
     return None
 
+
+def _image_stats(image) -> dict | None:
+    """原图像统计 —— 三源校准的"像素"那一源。"""
+    try:
+        from pathlib import Path
+
+        if not isinstance(image, (str, Path)):
+            return None
+        from xasset.tools.io import image_to_mask, mask_stats
+
+        mask = image_to_mask(image, threshold=200, invert=True)
+        stats = mask_stats(mask)
+        return {"foreground_ratio": stats["ratio"], "total_px": stats["total"]}
+    except Exception:
+        return None

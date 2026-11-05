@@ -57,6 +57,7 @@ from xasset.llm.diagnostics import (
     ENV_PRESETS,
     LLMStatus,
     check_llm_ready,
+    model_supports_vision,
     print_env_guide,
 )
 from xasset.llm.types import (
@@ -90,6 +91,7 @@ __all__ = [
     # 自检
     "check_llm_ready",
     "print_env_guide",
+    "model_supports_vision",
     "LLMStatus",
     "ENV_PRESETS",
 ]

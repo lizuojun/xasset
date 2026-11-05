@@ -150,13 +150,24 @@ class AnthropicAdapter:
             elif block.get("type") == "tool_use":
                 structured = block.get("input")
 
+        joined = "\n".join(texts)
         u = data.get("usage", {})
         err = None
-        if request.schema is not None and structured is None:
+
+        # ── 兜底检测：图片被静默丢弃 ──
+        # DeepSeek 的 deepseek-v4-pro 会把图片替换成 [Unsupported Image] 而不是报错。
+        # 不检测的话，我们会拿到"基于占位文本"的胡猜结果，还以为成功了。
+        if request.needs_vision and "[Unsupported Image]" in joined:
+            err = (
+                f"模型 {data.get('model', self._model)} 丢弃了图片输入"
+                "（返回中出现 [Unsupported Image]）——请换用支持视觉的模型"
+            )
+
+        if err is None and request.schema is not None and structured is None:
             err = "模型未按 schema 返回"
 
         return LLMResponse(
-            text="\n".join(texts),
+            text=joined,
             structured=structured,
             model=data.get("model", self._model),
             input_tokens=u.get("input_tokens", 0),

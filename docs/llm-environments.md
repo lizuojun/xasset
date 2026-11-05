@@ -1,151 +1,286 @@
-# 多环境配置（公司 / 家里 / 本地）
+# LLM 商业形态与多环境配置
 
-> 定位：**同一份代码如何在三种 LLM 环境间切换**。
+> 定位：**产品层面的 LLM 接入决策** + 开发/运行环境的具体配置。
 > 更新：2026-09
-> 关联：`docs/workflow.md`（环境能力）、`xasset/llm/diagnostics.py`（自检）
 
 ---
 
-## 0. 核心结论
+## 0. 两个独立的问题
 
-**代码不用改，只改环境变量。**
+**必须分清，否则会混在一起想：**
 
-实测验证（2026-09）：
+| 问题 | 是什么 | 影响 |
+|------|--------|------|
+| **谁帮你写代码**（Harness） | 开发工具 | 与产品无关，可自由选 |
+| **产品跑起来调谁**（LLM） | 产品能力 | 涉及成本、商业、安全 |
 
-| 环境 | 端点 | 协议 | 代码适配 |
-|------|------|------|---------|
-| **公司**（本地代理） | `http://127.0.0.1:15721` | Anthropic Messages 标准 | ✅ 已支持 |
-| **家里**（官方 API） | `https://api.anthropic.com` | 同上 | ✅ 已支持 |
-| **本地 Ollama** | `http://127.0.0.1:11434` | Ollama API | ✅ 已支持 |
-
-**为什么能通用**：公司代理走的是 **Anthropic Messages 标准协议**
-（实测 `POST /v1/messages` 返回 422 而非 404，错误格式也是 Anthropic 标准）。
-所以同一个 `AnthropicAdapter` 在两处都能用。
+本文档只讲第二个。
 
 ---
 
-## 1. 三种环境对照
+## 1. 商业形态：三种选择
 
-| 项 | 公司 | 家里 | 本地 Ollama |
-|----|------|------|------------|
-| 端点 | `127.0.0.1:15721` | `api.anthropic.com` | `127.0.0.1:11434` |
-| 鉴权 | 内网账号 + **模型授权** | `x-api-key` | 无需 |
-| 看图 | ✅ | ✅ | ❌（3B 模型） |
-| 需要 VPN | ✅ | ❌ | ❌ |
-| 成本 | 公司承担 | 自己付 | 免费 |
+| 形态 | 用户怎么配 | 我们赚什么 | 我们承担什么 |
+|------|-----------|-----------|------------|
+| **A. BYOK**（自带 key） | 填自己的 key | 卖软件/订阅 | 无 LLM 成本 |
+| **B. 我们代理** | 零配置直接用 | **按次/订阅赚差价** | 成本、限流、合规、可用性 |
+| **C. 混合** | 默认我们的，可切自己的 | 两者都可 | 复杂度 |
 
-**关键差异**：公司是**按模型名授权**的。实测报过错：
+### 1.1 成本结构（决定可行性）
+
+实测估算（DeepSeek 官方：单图上限 1024 tokens）：
+
+| 阶段 | 调用次数 | tokens |
+|------|---------|--------|
+| 单次 understand（前置理解 + 复核） | 2 | ~3500 |
+| **完整六层管线**（将来） | 10~15 | **2万~4万 / 场景** |
+
+**结论：一个场景约 2~4 万 tokens，成本在"分"的量级。**
+
+> 这让 B（代理）在商业上**完全可行**——我们承担得起，且能按次收费。
+
+### 1.2 决策：默认 B（代理），支持切 A（BYOK）
+
+| 理由 | 说明 |
+|------|------|
+| **BYOK 门槛高** | 让用户去申请 key、学配置，会流失大量用户 |
+| **代理能变现** | 按次收费是真正的商业模式 |
+| **企业要 BYOK** | 大客户要求数据不出内网、成本可控 |
+| **数据敏感场景** | 部分客户不愿把图发给第三方 |
+
+### 1.3 代理不是"免费转发"，要承担五件事
+
+| 责任 | 具体问题 |
+|------|---------|
+| **成本失控** | 用户狂刷 → 我们替它付钱 → **必须有配额** |
+| **密钥管理** | 我们的 key 泄露 = 全盘皆输 |
+| **可用性** | 上游挂了，用户找的是我们 |
+| **合规** | 用户图数据经过我们，**要明确告知并授权** |
+| **多供应商** | DeepSeek / Anthropic 切换与故障转移 |
+
+> **重要修正**：这五件事**不用自己写**，LiteLLM 已经全做了。
+> 见下面第 2 节。
+
+---
+
+## 2. 用 LiteLLM 实现代理（成熟方案）
+
+### 2.1 为什么是 LiteLLM
+
+这是业界成熟方案（MIT 开源、可自托管）。**我们需要的每项能力它都有**：
+
+| 我们需要 | LiteLLM 对应功能 |
+|---------|----------------|
+| 用户零配置（代理模式） | **Virtual keys**：每用户发一个虚拟 key |
+| 成本控制 | **Spend tracking** + **Budgets**（按 key/team/user） |
+| 多供应商切换 | 100+ providers |
+| 故障转移 | **Load balancing, fallbacks, retries** |
+| 数据合规 | **Guardrails**：PII 脱敏、内容过滤 |
+| 可观测 | 日志到 Langfuse / Datadog / OpenTelemetry |
+| **BYOK** | 用户自己的 key 也能作为 deployment 接入 |
+
+### 2.2 关键：它提供 Anthropic 格式端点
+
+官方文档明确：`/v1/messages` 端点
+
+> Use LiteLLM to call all your LLM APIs in the Anthropic `v1/messages` format.
+
+该端点下支持：Cost Tracking ✅ / Fallbacks ✅ / Loadbalancing ✅ / Guardrails ✅ /
+**所有 provider**（openai / anthropic / bedrock / vertex / gemini / azure...）
+
+**所以我们的产品代码完全不用改**——还是调 Anthropic 协议。
+
+### 2.3 整体架构
 
 ```
-403 permission_error: No permission to use model 'test',
-    user lizuojun01 not authorized, please contact administrator
+┌─────────────────────────────────────────────────┐
+│ 我们的产品（xasset）                              │
+│   调用 Anthropic /v1/messages  ← 代码一行不改      │
+└───────────────────┬─────────────────────────────┘
+                    ↓
+┌─────────────────────────────────────────────────┐
+│ LiteLLM Gateway（自托管）                         │
+│   · 每用户一个 virtual key                        │
+│   · 按 key/team/user 记花费 + 设预算               │
+│   · 多 provider 故障转移                          │
+│   · PII 脱敏 / 内容过滤                           │
+└───────────────────┬─────────────────────────────┘
+                    ↓
+        DeepSeek / Anthropic / 本地 Ollama
 ```
 
-所以**模型名必须与公司授权的名字一致**，否则连不上。
+### 2.4 落地成本很低
+
+```bash
+# 部署（Docker 一条命令）
+docker run -p 4000:4000 litellm/litellm-proxy
+
+# 产品配置（就这三行）
+export ANTHROPIC_BASE_URL="http://我们的网关:4000"
+export ANTHROPIC_API_KEY="sk-发给用户的虚拟key"
+export XASSET_LLM_MODEL="deepseek-flash"
+```
+
+**这就实现了「默认代理 + 可切 BYOK + 计费 + 配额」，不用自己写账户体系。**
+
+### 2.5 三种形态在 LiteLLM 下的实现
+
+| 形态 | 配置方式 |
+|------|---------|
+| **我们代理**（默认） | 用户拿我们的 virtual key，`BASE_URL` → 我们的网关 |
+| **BYOK** | 用户把 `BASE_URL` 改成官方 + 自己的 key |
+| **本地** | `BASE_URL` → Ollama |
+
+**产品代码全不区分**——都是环境变量。
+
+### 2.6 什么时候才需要它
+
+| 阶段 | 要不要 LiteLLM |
+|------|---------------|
+| 现在（CLI / 开发） | ❌ 不需要，环境变量足够 |
+| 单用户自用 | ❌ 不需要 |
+| **多用户 / 要收费** | ✅ **必须** |
+
+> 提前知道有这条路就行——**不要自己造轮子写账户和计费**。
 
 ---
 
-## 2. 家里怎么配
+## 3. 开发/运行环境配置
 
-### 2.1 一次性配置（PowerShell）
+### 3.1 四个环境对照
+
+| 环境 | 端点 | 模型 | 鉴权 |
+|------|------|------|------|
+| **公司**（当前） | `http://127.0.0.1:15721` | 公司授权名 | 内网账号 |
+| **家里 · DeepSeek** | `https://api.deepseek.com/anthropic` | **`deepseek-flash`** | `x-api-key` |
+| **家里 · Anthropic** | `https://api.anthropic.com` | `claude-sonnet-4-5` | `x-api-key` |
+| **本地** | `http://127.0.0.1:11434` | `llama3.2:3b` | 无需 |
+
+### 3.2 为什么代码不用改
+
+实测核实（2026-09）：
+
+| 环境 | 协议 | 依据 |
+|------|------|------|
+| 公司代理 | Anthropic Messages | `POST /v1/messages` 返回 **422**（端点存在，非 404） |
+| DeepSeek | Anthropic 兼容 | 官方文档：`x-api-key` **Fully Supported**，`image` block 格式一致 |
+
+**同一份 `AnthropicAdapter` 两边通用。**
+
+### 3.3 配置命令
+
+**macOS（家里）**：
+
+```bash
+# 写进 ~/.zshrc
+export ANTHROPIC_BASE_URL="https://api.deepseek.com/anthropic"
+export ANTHROPIC_API_KEY="sk-你的key"
+export XASSET_LLM_MODEL="deepseek-flash"
+source ~/.zshrc
+```
+
+**Windows（公司）**：
 
 ```powershell
-setx ANTHROPIC_API_KEY "sk-ant-你的key"
-setx ANTHROPIC_BASE_URL "https://api.anthropic.com"
-setx XASSET_LLM_MODEL "claude-sonnet-4-5"
+setx ANTHROPIC_BASE_URL "http://127.0.0.1:15721"
+setx XASSET_LLM_MODEL "<公司授权的模型名>"
+# key 走内网鉴权，通常不用设
 ```
 
-**配完必须重开终端**（`setx` 不影响当前会话）。
+### 3.4 验证
 
-### 2.2 验证
-
-```powershell
+```bash
 python -c "from xasset.llm import check_llm_ready; check_llm_ready(probe=True)"
 ```
 
-期望输出：
+---
 
-```
-[OK] Anthropic  端点=https://api.anthropic.com  模型=...  key=已配  能力=[vision,json]  可达=True
-```
+## 4. 三个必须知道的坑（都已处理）
 
-### 2.3 临时切换（不改全局）
+### 坑 1：模型名在不同端点行为不同
 
-```powershell
-$env:ANTHROPIC_API_KEY="sk-ant-xxx"
-$env:ANTHROPIC_BASE_URL="https://api.anthropic.com"
-python scripts/run_understand.py data/test_images/sample_floorplan.jpg
-```
+DeepSeek 会把 `claude-*` 映射到自己的模型：
+
+| 端点 | 你传的 | 实际用的 | 能看图 |
+|------|--------|---------|--------|
+| DeepSeek | `claude-opus-4` | `deepseek-v4-pro` | ❌ **静默丢图** |
+| DeepSeek | `claude-sonnet-4-5` | `deepseek-flash` | ✅ |
+| Anthropic | `claude-opus-4` | `claude-opus-4` | ✅ |
+
+**代码已处理**：`model_supports_vision(model, base_url)` **必须同时看端点和模型名**。
+
+### 坑 2：`deepseek-v4-pro` 不支持图片，且**不报错**
+
+官方原文：`deepseek-v4-pro does not process images and replaces them with the text [Unsupported Image]`
+
+**代码已处理**：适配器检测响应中的 `[Unsupported Image]`，直接报错而不是拿占位文本去猜。
+
+### 坑 3：静默降级（最容易误判）
+
+`understand` 的大脑在 LLM 不可用时返回空先验**且不报错**（有意设计，避免阻断流程）。
+
+**很容易误判成"功能没做"**。
+
+**自查**：`check_llm_ready()`
 
 ---
 
-## 3. 环境变量总表
+## 5. 环境变量总表
 
 | 变量 | 作用 | 默认 |
 |------|------|------|
-| `ANTHROPIC_API_KEY` | 云端鉴权（官方） | 无 |
-| `ANTHROPIC_AUTH_TOKEN` | 云端鉴权（代理常用） | 无 |
+| `ANTHROPIC_API_KEY` | 云端鉴权 | 无 |
+| `ANTHROPIC_AUTH_TOKEN` | 同上（代理常用） | 无 |
 | `ANTHROPIC_BASE_URL` | 端点地址 | 官方 |
 | `XASSET_LLM_MODEL` | 云端模型名 | `claude-sonnet-4-5` |
-| `OLLAMA_HOST` | 本地服务地址 | `http://127.0.0.1:11434` |
-| `XASSET_OLLAMA_MODEL` | 本地模型名 | `llama3.2:3b` |
+| `OLLAMA_HOST` | 本地地址 | `127.0.0.1:11434` |
+| `XASSET_OLLAMA_MODEL` | 本地模型 | `llama3.2:3b` |
 
-**优先级**：构造函数参数 > 环境变量 > 默认值
-
----
-
-## 4. 常见问题自查
-
-| 症状 | 原因 | 修法 |
-|------|------|------|
-| `key=未配` | 环境变量没设或没重开终端 | `setx` 后重开 |
-| `可达=False` | 端点地址错 / 网络不通 | 检查 `ANTHROPIC_BASE_URL` |
-| `403 No permission to use model` | 模型没授权（公司环境） | 换授权的模型名 |
-| `401` | key 无效 | 检查 key |
-| **静默返回空结果** | 大脑降级了（见下） | 跑自检确认 |
-| Ollama `可达=False` | 服务没启动 | `ollama serve` |
-
-### 最容易踩的坑：静默降级
-
-**`understand` 的大脑在 LLM 不可用时会返回空先验，不报错。**
-
-这是刻意设计（大脑不可用不该阻断整个流程），但**很容易误判成"功能没做"**。
-
-**自查方法**：
-
-```python
-from xasset.llm import check_llm_ready
-check_llm_ready()      # 一眼看出哪个后端可用
-```
+**优先级**：构造参数 > 环境变量 > 默认值
 
 ---
 
-## 5. 迁移检查清单
-
-换机器时按这个顺序：
+## 6. 迁移检查清单
 
 ```
-[ ] 1. git clone 项目
-[ ] 2. uv sync                        # 装依赖
-[ ] 3. uv run pytest                  # 233 个测试应通过（不依赖 LLM）
+[ ] 1. git clone
+[ ] 2. uv sync
+[ ] 3. uv run pytest                 # 238 个测试，不依赖 LLM
 [ ] 4. 配 LLM 环境变量
 [ ] 5. python -c "check_llm_ready()" # 确认后端可用
 [ ] 6. python scripts/run_understand.py data/test_images/sample_floorplan.jpg
 ```
 
-**第 3 步是关键**：233 个测试**全部不依赖真实 LLM**，
-所以新机器上即使没配 key，也能验证代码本身没问题。
+**第 3 步是关键**：全部测试都不依赖真实 LLM，
+所以新机器即使没配 key 也能验证代码本身没问题。
 
 ---
 
-## 6. 设计的可迁移性从哪来
+## 7. 待办（等做多用户产品时）
 
-| 做法 | 收益 |
+| 项 | 方案 | 触发条件 |
+|----|------|---------|
+| 代理网关 | **LiteLLM 自托管**（不要自己写） | 要做多用户 / 收费 |
+| 用户级配置 | LiteLLM virtual key | 同上 |
+| 计费与配额 | LiteLLM spend tracking + budgets | 同上 |
+| 数据合规声明 | 自己写（代理模式下必须） | 同上 |
+| 成本监控告警 | LiteLLM 日志 → Langfuse/Datadog | 有真实用户后 |
+
+> **关键认知**：这五项里**只有"数据合规声明"要自己写**，
+> 其余用 LiteLLM 现成能力。
+>
+> 架构上产品代码不用改——仍是"配 `BASE_URL` + `API_KEY`"。
+
+---
+
+## 8. 设计上必须守住的边界
+
+无论哪种形态（代理 / BYOK / 本地），这三条不变：
+
+| 边界 | 说明 |
 |------|------|
-| **用标准 HTTP 协议，不引 SDK** | 公司代理 / 官方 API / 本地服务都能接 |
-| **端点走环境变量** | 换环境不改代码 |
-| **能力声明**（vision / structured） | 不匹配就明确拒绝，不静默错 |
-| **不可用时降级不崩** | 大脑挂了手还能干活 |
-| **自检工具** | 配错一眼看出来 |
+| **接口只认 `LLMRequest` / `LLMResponse`** | 上层 Stage 不关心背后是谁 |
+| **能力声明先检查** | 不支持看图就明确拒绝，不静默错 |
+| **失败要显式** | 降级到空先验时要能查到（用自检） |
 
-> **核心**：把"调用某个具体服务"变成"按契约调用任意兼容服务"。
+这三条是**产品代码能跨环境不变**的根本原因。

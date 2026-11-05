@@ -100,9 +100,15 @@ def check_llm_ready(*, probe: bool = False, verbose: bool = True) -> list[LLMSta
     )
     if not st.key_configured:
         st.note = "未配 ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN"
-    elif not base_from_env:
-        st.note = "未设 BASE_URL，走官方地址"
-    if probe and st.key_configured:
+    else:
+        # **必须同时看端点和模型名**（DeepSeek 会映射 claude-* 到自己的模型）
+        vision_ok, why = model_supports_vision(st.model, st.endpoint)
+        if not vision_ok:
+            st.vision = False
+            st.note = why
+        elif not base_from_env:
+            st.note = "未设 BASE_URL，走官方地址"
+    if probe and st.key_configured and st.vision:
         st.reachable = _probe_endpoint(a._base)
     results.append(st)
 
@@ -163,6 +169,11 @@ def _probe_endpoint(base_url: str, timeout: float = 5.0) -> bool:
 
 # ── 环境预设 ────────────────────────────────────────────────────────────
 
+#: 已知「不支持看图」的模型名模式 —— 配上就警告
+_NO_VISION_PATTERNS = (
+    "deepseek-v4-pro",      # 官方明确：图片被替换成 [Unsupported Image]
+)
+
 ENV_PRESETS = {
     "company": {
         "desc": "公司环境（本地代理 + 内网鉴权）",
@@ -172,8 +183,21 @@ ENV_PRESETS = {
         },
         "note": "模型需管理员授权；报 403 'No permission to use model' 说明没授权",
     },
-    "home": {
-        "desc": "家里（官方 Anthropic API）",
+    "deepseek": {
+        "desc": "DeepSeek 官方（家里推荐：便宜 + 支持看图）",
+        "env": {
+            "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+            "ANTHROPIC_API_KEY": "<platform.deepseek.com 申请的 key>",
+            "XASSET_LLM_MODEL": "deepseek-flash",
+        },
+        "note": (
+            "**必须用 deepseek-flash**：deepseek-v4-pro 不支持图片，"
+            "会把图片静默替换成 [Unsupported Image]。"
+            "鉴权用 x-api-key，与我们实现一致。"
+        ),
+    },
+    "anthropic": {
+        "desc": "Anthropic 官方（看图质量最好，成本较高）",
         "env": {
             "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
             "ANTHROPIC_API_KEY": "<你的 key>",
@@ -181,7 +205,68 @@ ENV_PRESETS = {
         },
         "note": "记得 setx 后重开终端；模型名要与你有权使用的模型一致",
     },
+    "home": {
+        "desc": "家里（等同 deepseek 预设）",
+        "env": {
+            "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic",
+            "ANTHROPIC_API_KEY": "<你的 DeepSeek key>",
+            "XASSET_LLM_MODEL": "deepseek-flash",
+        },
+        "note": "保留这个名字是为了兼容旧习惯",
+    },
+    "ollama": {
+        "desc": "本地 Ollama（纯文本，不支持看图）",
+        "env": {
+            "OLLAMA_HOST": "http://127.0.0.1:11434",
+            "XASSET_OLLAMA_MODEL": "llama3.2:3b",
+        },
+        "note": "本地小模型不支持视觉，understand 的大脑会降级为空先验",
+    },
 }
+
+
+def model_supports_vision(model: str, base_url: str = "") -> tuple[bool, str]:
+    """判断某个模型名（在某个端点上）是否支持看图。
+
+    **必须同时看端点和模型名**——同一个模型名在不同端点可能映射到不同模型：
+
+    | 端点 | 你传的 | 实际用的 | 能看图 |
+    |------|--------|---------|--------|
+    | DeepSeek | `claude-opus-4` | `deepseek-v4-pro` | ❌ **静默丢图** |
+    | DeepSeek | `claude-sonnet-4-5` | `deepseek-flash` | ✅ |
+    | DeepSeek | `deepseek-v4-pro` | `deepseek-v4-pro` | ❌ |
+    | Anthropic | `claude-opus-4` | `claude-opus-4` | ✅ |
+
+    Returns
+    -------
+    (supported, reason)
+    """
+    is_deepseek = "deepseek.com" in base_url
+
+    if is_deepseek:
+        # DeepSeek 会把 claude-* 映射到自己的模型
+        if model.startswith("claude-opus"):
+            return False, (
+                f"DeepSeek 端点会把 {model} 映射到 deepseek-v4-pro，"
+                f"该模型不支持图片（会被替换成 [Unsupported Image]）。"
+                f"请改用 deepseek-flash 或 claude-sonnet-*"
+            )
+        if model.startswith(("claude-sonnet", "claude-haiku")):
+            return True, ""
+        if "v4-pro" in model:
+            return False, (
+                f"{model} 不支持图片输入 —— 图片会被静默替换成 [Unsupported Image]"
+            )
+        # deepseek-flash 及未知名字：假设支持（未知名字会返回 400，不会静默错）
+        return True, ""
+
+    # 非 DeepSeek 端点（公司代理 / Anthropic 官方）
+    for pat in _NO_VISION_PATTERNS:
+        if pat in model:
+            return False, (
+                f"{model} 不支持图片输入 —— 图片会被静默替换成 [Unsupported Image]"
+            )
+    return True, ""
 
 
 def print_env_guide(name: str = "home") -> None:

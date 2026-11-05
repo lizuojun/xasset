@@ -6,6 +6,7 @@ from xasset.llm import (
     ENV_PRESETS,
     LLMStatus,
     check_llm_ready,
+    model_supports_vision,
     print_env_guide,
 )
 
@@ -67,13 +68,16 @@ def test_status_line_readable():
 def test_env_presets_exist():
     assert "company" in ENV_PRESETS
     assert "home" in ENV_PRESETS
-    # 家里必须配 key
-    assert "ANTHROPIC_API_KEY" in ENV_PRESETS["home"]["env"]
+    assert "deepseek" in ENV_PRESETS
+    assert "anthropic" in ENV_PRESETS
+    # 每个云端预设都必须配 key
+    for name in ("home", "deepseek", "anthropic"):
+        assert "ANTHROPIC_API_KEY" in ENV_PRESETS[name]["env"]
 
 
 def test_home_preset_uses_official_endpoint():
     home = ENV_PRESETS["home"]["env"]
-    assert "api.anthropic.com" in home["ANTHROPIC_BASE_URL"]
+    assert "api.deepseek.com" in home["ANTHROPIC_BASE_URL"]
 
 
 def test_company_preset_uses_local_proxy():
@@ -81,11 +85,84 @@ def test_company_preset_uses_local_proxy():
     assert "127.0.0.1" in company["ANTHROPIC_BASE_URL"]
 
 
+# ── 模型视觉能力检查（关键：防止静默丢弃图片）──────────────────────────
+
+def test_deepseek_flash_supports_vision():
+    ok, _ = model_supports_vision("deepseek-flash")
+    assert ok is True
+
+
+def test_deepseek_v4_pro_does_not_support_vision():
+    """官方明确：v4-pro 把图片替换成 [Unsupported Image]。"""
+    ok, why = model_supports_vision("deepseek-v4-pro")
+    assert ok is False
+    assert "Unsupported Image" in why or "不支持" in why
+
+
+def test_claude_models_support_vision():
+    for m in ("claude-sonnet-4-5", "claude-opus-4"):
+        ok, _ = model_supports_vision(m)
+        assert ok is True
+
+
+# ── 端点相关的映射（关键：同模型名不同端点行为不同）────────────────────
+
+def test_claude_opus_on_deepseek_is_mapped_to_non_vision():
+    """DeepSeek 把 claude-opus* 映射到 deepseek-v4-pro，后者不支持看图。
+
+    不区分端点就会误判成"支持视觉"。
+    """
+    ok, why = model_supports_vision(
+        "claude-opus-4", "https://api.deepseek.com/anthropic"
+    )
+    assert ok is False
+    assert "deepseek-v4-pro" in why
+
+
+def test_claude_opus_on_anthropic_supports_vision():
+    ok, _ = model_supports_vision(
+        "claude-opus-4", "https://api.anthropic.com"
+    )
+    assert ok is True
+
+
+def test_claude_sonnet_on_deepseek_maps_to_flash():
+    """claude-sonnet* 映射到 deepseek-flash，支持看图。"""
+    ok, _ = model_supports_vision(
+        "claude-sonnet-4-5", "https://api.deepseek.com/anthropic"
+    )
+    assert ok is True
+
+
+def test_company_proxy_claude_accepted():
+    ok, _ = model_supports_vision("claude-sonnet-4-5", "http://127.0.0.1:15721")
+    assert ok is True
+
+
+def test_check_warns_when_model_lacks_vision(monkeypatch):
+    """选了不支持看图的模型，自检要把它标成 vision=False。"""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("XASSET_LLM_MODEL", "deepseek-v4-pro")
+
+    results = check_llm_ready(verbose=False)
+    a = next(r for r in results if r.adapter == "Anthropic")
+    assert a.vision is False
+    assert "不支持" in a.note or "Unsupported" in a.note
+
+
 def test_print_env_guide_runs(capsys):
     print_env_guide("home")
     out = capsys.readouterr().out
     assert "ANTHROPIC_API_KEY" in out
     assert "setx" in out
+
+
+def test_print_env_guide_deepseek_mentions_flash(capsys):
+    """DeepSeek 预设要提醒必须用 flash（pro 不支持看图）。"""
+    print_env_guide("deepseek")
+    out = capsys.readouterr().out
+    assert "deepseek-flash" in out
+    assert "deepseek-v4-pro" in out
 
 
 def test_print_env_guide_unknown(capsys):

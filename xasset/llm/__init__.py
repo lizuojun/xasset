@@ -53,6 +53,12 @@ from __future__ import annotations
 from xasset.llm.adapter import Capabilities, LLMAdapter
 from xasset.llm.adapters.anthropic import AnthropicAdapter
 from xasset.llm.adapters.ollama import OllamaAdapter
+from xasset.llm.diagnostics import (
+    ENV_PRESETS,
+    LLMStatus,
+    check_llm_ready,
+    print_env_guide,
+)
 from xasset.llm.types import (
     CapabilityMismatch,
     LLMError,
@@ -81,6 +87,11 @@ __all__ = [
     "OllamaAdapter",
     "default_adapters",
     "call_llm",
+    # 自检
+    "check_llm_ready",
+    "print_env_guide",
+    "LLMStatus",
+    "ENV_PRESETS",
 ]
 
 

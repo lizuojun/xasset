@@ -16,6 +16,7 @@
 | **迭代怎么收敛、"不够好"怎么判定** | [`iteration-convergence.md`](iteration-convergence.md) |
 | **硬约束的数值依据是哪条国标** | [`constraint-standard-references.md`](constraint-standard-references.md) |
 | **本机能不能跑某个模型** | [`env-capabilities.json`](env-capabilities.json) |
+| **公司/家里怎么切换 LLM 配置** | [`llm-environments.md`](llm-environments.md) |
 | **understand 怎么做、做到什么程度算完** | [`stages/`](stages/) |
 
 ---
@@ -24,13 +25,15 @@
 
 | 文档 | 讲什么 | 什么时候看 |
 |------|--------|-----------|
-| **architecture.md** | 理念（Artist）、六层 Stage、六场景契约、五条原则 | 理解设计意图 |
-| **workflow.md** | 七步推进法、代码组织、数据流程、测试规范、环境能力 | 动手做事前 |
+| **architecture.md** | 理念（LLM 时代产品形态）、四层大脑、六层 Stage、契约 | 理解设计意图 |
+| **workflow.md** | 七步推进法、代码组织、数据流程、测试规范 | 动手做事前 |
 | **task-progress.md** | 进度快照、各 Stage 状态、下一步建议 | 想知道进展 |
 | **stage-io-contract-spec.md** | 六层契约的完整字段定义 | 写 Stage / 改契约 |
-| **iteration-convergence.md** | 三类"不满意"、软规则、收敛判据、迭代 trace | 设计 Stage 内部逻辑 |
+| **iteration-convergence.md** | 三类"不满意"、软规则、收敛判据 | 设计 Stage 内部逻辑 |
 | **constraint-standard-references.md** | 22 条国标依据（带条款号） | 定硬约束数值 |
 | **env-capabilities.json** | 硬件 / 依赖 / API 支持情况 | 判断可行性 |
+| **llm-environments.md** | 公司/家里/本地的 LLM 配置切换与排错 | 换机器、配 key、调不通 |
+| **debug-visualization.md** | 可视化能力 + 产品形态设计记录 | 做可视化/产品形态 |
 | **stages/understand-vision-route.md** | understand 的四层架构、几何后处理设计 | 做 understand |
 | **stages/understand-acceptance.md** | understand 的 8 维验收标准与基线 | 判断 understand 做完了吗 |
 

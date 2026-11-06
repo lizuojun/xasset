@@ -274,10 +274,32 @@ def orthogonalize(
     Notes
     -----
     **实景照片场景不应调用本函数**——真实墙角未必垂直，强行正交化会失真。
+
+    **拓扑守卫**：正交化是逐边独立吸附的，可能让相邻边互相穿越
+    （实测遇到过：水平边多伸出 1.4cm 穿过竖边，造成自交）。
+    因此吸附后会检查拓扑，一旦产生自交就**回退到原始形状**——
+    宁可保留轻微倾斜，也不要产出非法多边形。
     """
     if len(points) < 3:
         return list(points)
 
+    original = list(points)
+    result = _orthogonalize_edges(points, angle_tolerance_deg)
+
+    # ── 拓扑守卫 ──
+    # 吸附后若自交，说明逐边独立处理破坏了闭合性，回退
+    intersected, _ = _find_self_intersection(result)
+    if intersected:
+        return original
+
+    return result
+
+
+def _orthogonalize_edges(
+    points: list[Vec2],
+    angle_tolerance_deg: float,
+) -> list[Vec2]:
+    """实际的逐边吸附（不含守卫，由 orthogonalize 调用）。"""
     n = len(points)
     result = list(points)
 
@@ -301,6 +323,54 @@ def orthogonalize(
             result[(i + 1) % n] = (a[0], b[1])
 
     return result
+
+
+def _segments_intersect(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> bool:
+    """两条线段是否真正相交（不含共享端点）。"""
+    def cross(o: Vec2, a: Vec2, b: Vec2) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    d1 = cross(p3, p4, p1)
+    d2 = cross(p3, p4, p2)
+    d3 = cross(p1, p2, p3)
+    d4 = cross(p1, p2, p4)
+
+    return (
+        ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0))
+        and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0))
+    )
+
+
+def _find_self_intersection(
+    points: list[Vec2],
+) -> tuple[bool, tuple[int, int] | None]:
+    """检查多边形是否自交。
+
+    Returns
+    -------
+    (intersected, (edge_i, edge_j))
+    """
+    n = len(points)
+    if n < 4:
+        return False, None
+
+    for i in range(n):
+        for j in range(i + 2, n):
+            # 相邻边共享端点，跳过
+            if i == 0 and j == n - 1:
+                continue
+            if _segments_intersect(
+                points[i], points[(i + 1) % n],
+                points[j], points[(j + 1) % n],
+            ):
+                return True, (i, j)
+    return False, None
+
+
+def is_simple_polygon(points: list[Vec2]) -> bool:
+    """多边形是否为简单多边形（不自交）。"""
+    intersected, _ = _find_self_intersection(points)
+    return not intersected
 
 
 # ── 5. 绕向统一 ─────────────────────────────────────────────────────────

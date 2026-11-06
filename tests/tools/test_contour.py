@@ -12,6 +12,7 @@ from xasset.tools.geometry.contour import (
     ensure_ccw,
     infer_scale_from_area,
     infer_scale_from_reference,
+    is_simple_polygon,
     mask_to_polygon,
     orthogonalize,
     pixels_to_polygon,
@@ -140,6 +141,68 @@ def test_orthogonalize_leaves_diagonal_alone():
     pts = [(0.0, 0.0), (5.0, 5.0), (0.0, 10.0)]
     out = orthogonalize(pts, angle_tolerance_deg=15.0)
     assert out == pts
+
+
+# ── 正交化的拓扑守卫（真实 bug 回归）──────────────────────────────────
+
+#: 实测触发自交的多边形（region_4，来自真实户型图）
+_REAL_SELF_INTERSECTING = [
+    (0.603, 0.898), (0.715, 0.968), (0.659, 1.108), (0.729, 1.220),
+    (0.799, 1.108), (0.743, 0.968), (0.813, 0.898), (0.954, 0.954),
+    (1.066, 0.884), (0.954, 0.813), (0.813, 0.870), (0.729, 0.729),
+    (0.589, 0.870), (0.589, 0.421), (2.104, 0.421), (2.104, 1.767),
+    (2.398, 1.767), (2.398, 1.921), (2.020, 2.146), (2.104, 2.188),
+    (2.398, 1.978), (2.398, 3.072), (0.968, 3.072), (0.968, 2.819),
+    (0.589, 2.819), (0.603, 3.072),
+]
+
+
+def test_is_simple_polygon_detects_self_intersection():
+    """真实数据里出现过的自交多边形应被识别。"""
+    assert is_simple_polygon(_REAL_SELF_INTERSECTING) is False
+
+
+def test_is_simple_polygon_accepts_rectangle():
+    rect = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)]
+    assert is_simple_polygon(rect) is True
+
+
+def test_is_simple_polygon_accepts_l_shape():
+    l = [(0.0, 0.0), (3.0, 0.0), (3.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)]
+    assert is_simple_polygon(l) is True
+
+
+def test_orthogonalize_never_returns_self_intersecting():
+    """**核心保证**：正交化不能产出自交多边形。
+
+    这是真实 bug 的回归测试——之前正交化把相邻边拉得互相穿越。
+    """
+    # 输入本身就自交，正交化后不能更糟
+    out = orthogonalize(_REAL_SELF_INTERSECTING, angle_tolerance_deg=15.0)
+    assert is_simple_polygon(out) is True
+
+
+def test_orthogonalize_falls_back_when_breaking_topology():
+    """正交化若会破坏拓扑，应回退到原始形状。"""
+
+    # 构造一个"吸附某条边会导致自交"的情况
+    pts = [
+        (0.0, 0.0), (4.0, 0.0), (4.0, 3.0),
+        (1.0, 3.0), (1.0, 2.1), (0.0, 2.0),
+    ]
+    out = orthogonalize(pts, angle_tolerance_deg=15.0)
+    assert is_simple_polygon(out) is True
+
+
+def test_orthogonalize_still_works_on_normal_polygons():
+    """守卫不能误伤正常情况。"""
+    # 轻微倾斜的矩形
+    pts = [(0.0, 0.0), (5.0, 0.3), (5.0, 5.0), (0.0, 5.0)]
+    out = orthogonalize(pts, angle_tolerance_deg=15.0)
+    # 应真的被正交化（不是原样返回）
+    assert out != pts
+    # 且仍然合法
+    assert is_simple_polygon(out) is True
 
 
 # ── 绕向 ────────────────────────────────────────────────────────────────

@@ -76,6 +76,22 @@ class SceneConfig:
             return spec.typical_area_m2
         return self.fallback_typical_area_m2
 
+    def largest_region_area(self) -> tuple[float, float]:
+        """推断像素→米尺度时，"最大那块区域"的参照面积区间。
+
+        为什么不用 `typical_area(最大区域的类型)`：
+        最大区域的类型来自 LLM 猜测，猜错会把整张图尺度带偏
+        （实测：误标成 hallway 后整体缩了 3 倍多）。
+
+        为什么也不取"所有类型的最大上限"：
+        那等于假设最大家就是最大的客厅（45m²），实测会把所有面积放大一倍。
+
+        **取 fallback 区间**（本项目的经验值 8~25m²）：
+        它是"一个房间大致多大"的中位数经验值，
+        比"某个特定类型"稳，比"最大类型上限"保守。
+        """
+        return self.fallback_typical_area_m2
+
     # ── 规则文件路径 ────────────────────────────────────────
 
     def rules_path(self) -> Path | None:

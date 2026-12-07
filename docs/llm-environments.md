@@ -151,10 +151,19 @@ export XASSET_LLM_MODEL="deepseek-flash"
 
 | 环境 | 端点 | 模型 | 鉴权 |
 |------|------|------|------|
-| **公司**（当前） | `http://127.0.0.1:15721` | 公司授权名 | 内网账号 |
+| **公司**（当前） | `http://127.0.0.1:15721` | `deepseek-v4-pro` → 映射 `deepseek-flash` | **`ANTHROPIC_AUTH_TOKEN`**（Machine 级） |
 | **家里 · DeepSeek** | `https://api.deepseek.com/anthropic` | **`deepseek-flash`** | `x-api-key` |
 | **家里 · Anthropic** | `https://api.anthropic.com` | `claude-sonnet-4-5` | `x-api-key` |
 | **本地** | `http://127.0.0.1:11434` | `llama3.2:3b` | 无需 |
+
+**公司环境实测可用（2026-12-07）**：真实户型图跑通，7 区域、3 个类型标对、7.3 秒。
+
+> **易踩的坑**：新开的 shell 可能没继承 Machine 级环境变量，
+> 导致 `check_llm_ready()` 报"未配"。手动注入即可：
+> ```powershell
+> $env:ANTHROPIC_AUTH_TOKEN = [Environment]::GetEnvironmentVariable('ANTHROPIC_AUTH_TOKEN','Machine')
+> $env:ANTHROPIC_BASE_URL   = [Environment]::GetEnvironmentVariable('ANTHROPIC_BASE_URL','Machine')
+> ```
 
 ### 3.2 为什么代码不用改
 
@@ -182,10 +191,14 @@ source ~/.zshrc
 **Windows（公司）**：
 
 ```powershell
+# 这些通常已由 IT 配在 Machine 级，一般不用重设
 setx ANTHROPIC_BASE_URL "http://127.0.0.1:15721"
-setx XASSET_LLM_MODEL "<公司授权的模型名>"
-# key 走内网鉴权，通常不用设
+setx ANTHROPIC_AUTH_TOKEN "<内网 token>"
+setx XASSET_LLM_MODEL "deepseek-v4-pro"
 ```
+
+> **注意**：公司代理的 `deepseek-v4-pro` 和 DeepSeek 官方的**不是同一个模型**。
+> 代理会把请求映射到 `deepseek-flash`（支持看图），实测可用。
 
 ### 3.4 验证
 

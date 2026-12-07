@@ -140,14 +140,33 @@ def test_company_proxy_claude_accepted():
 
 
 def test_check_warns_when_model_lacks_vision(monkeypatch):
-    """选了不支持看图的模型，自检要把它标成 vision=False。"""
+    """**官方 DeepSeek 端点**上，deepseek-v4-pro 不支持看图，自检要标出来。
+
+    注意：公司内网代理上同名模型是另一回事（实测支持），见下一个测试。
+    """
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic")
     monkeypatch.setenv("XASSET_LLM_MODEL", "deepseek-v4-pro")
 
     results = check_llm_ready(verbose=False)
     a = next(r for r in results if r.adapter == "Anthropic")
     assert a.vision is False
     assert "不支持" in a.note or "Unsupported" in a.note
+
+
+def test_company_proxy_deepseek_v4_pro_supports_vision(monkeypatch):
+    """公司内网代理的 deepseek-v4-pro 实测支持看图（映射到 deepseek-flash）。
+
+    这是真实测量结论：用公司代理请求该模型并附带图片，返回了正确的房间识别。
+    不能因为和官方同名就判成不支持。
+    """
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:15721")
+    monkeypatch.setenv("XASSET_LLM_MODEL", "deepseek-v4-pro")
+
+    results = check_llm_ready(verbose=False)
+    a = next(r for r in results if r.adapter == "Anthropic")
+    assert a.vision is True
 
 
 def test_print_env_guide_runs(capsys):

@@ -169,9 +169,13 @@ def _probe_endpoint(base_url: str, timeout: float = 5.0) -> bool:
 
 # ── 环境预设 ────────────────────────────────────────────────────────────
 
-#: 已知「不支持看图」的模型名模式 —— 配上就警告
+#: 已知「不支持看图」的模型名模式。
+#:
+#: **注意**：这只对 DeepSeek 官方端点和 Anthropic 官方端点成立。
+#: 公司代理（AIGW）的 deepseek-v4-pro 是**另一个模型**，实测支持看图
+#: （会被映射到 deepseek-flash），所以不能一概而论——见 model_supports_vision。
 _NO_VISION_PATTERNS = (
-    "deepseek-v4-pro",      # 官方明确：图片被替换成 [Unsupported Image]
+    "deepseek-v4-pro",      # DeepSeek 官方明确：图片被替换成 [Unsupported Image]
 )
 
 ENV_PRESETS = {
@@ -179,9 +183,14 @@ ENV_PRESETS = {
         "desc": "公司环境（本地代理 + 内网鉴权）",
         "env": {
             "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
-            # key 由内网鉴权体系提供，通常不在环境变量里
+            "ANTHROPIC_AUTH_TOKEN": "<内网鉴权 token，Machine 级已配>",
+            "XASSET_LLM_MODEL": "deepseek-v4-pro",
         },
-        "note": "模型需管理员授权；报 403 'No permission to use model' 说明没授权",
+        "note": (
+            "实测可用：鉴权走 ANTHROPIC_AUTH_TOKEN（Machine 级环境变量）。"
+            "代理会把请求映射到 deepseek-flash（支持看图），"
+            "且有思考模式——max_tokens 要给足（建议 3000+），否则思考吃光预算。"
+        ),
     },
     "deepseek": {
         "desc": "DeepSeek 官方（家里推荐：便宜 + 支持看图）",
@@ -191,7 +200,7 @@ ENV_PRESETS = {
             "XASSET_LLM_MODEL": "deepseek-flash",
         },
         "note": (
-            "**必须用 deepseek-flash**：deepseek-v4-pro 不支持图片，"
+            "**必须用 deepseek-flash**：官方 deepseek-v4-pro 不支持图片，"
             "会把图片静默替换成 [Unsupported Image]。"
             "鉴权用 x-api-key，与我们实现一致。"
         ),
@@ -242,9 +251,11 @@ def model_supports_vision(model: str, base_url: str = "") -> tuple[bool, str]:
     (supported, reason)
     """
     is_deepseek = "deepseek.com" in base_url
+    # 公司内网代理（AIGW）：模型名与官方同名但实际后端不同，实测支持看图
+    is_company_proxy = "127.0.0.1" in base_url or "localhost" in base_url
 
     if is_deepseek:
-        # DeepSeek 会把 claude-* 映射到自己的模型
+        # DeepSeek 官方会把 claude-* 映射到自己的模型
         if model.startswith("claude-opus"):
             return False, (
                 f"DeepSeek 端点会把 {model} 映射到 deepseek-v4-pro，"
@@ -260,7 +271,12 @@ def model_supports_vision(model: str, base_url: str = "") -> tuple[bool, str]:
         # deepseek-flash 及未知名字：假设支持（未知名字会返回 400，不会静默错）
         return True, ""
 
-    # 非 DeepSeek 端点（公司代理 / Anthropic 官方）
+    if is_company_proxy:
+        # 公司代理实测：deepseek-v4-pro 会被映射到 deepseek-flash，支持看图。
+        # 但它有思考模式，max_tokens 小的话正文会是空的（见适配器的检测）。
+        return True, ""
+
+    # Anthropic 官方等其他端点
     for pat in _NO_VISION_PATTERNS:
         if pat in model:
             return False, (

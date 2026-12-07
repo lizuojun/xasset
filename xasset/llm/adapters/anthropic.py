@@ -47,7 +47,7 @@ class AnthropicAdapter:
             or os.environ.get("ANTHROPIC_BASE_URL")
             or "https://api.anthropic.com"
         ).rstrip("/")
-        self._model = model or os.environ.get("XASSET_LLM_MODEL", "claude-sonnet-4-5")
+        self._model = model or os.environ.get("XASSET_LLM_MODEL", "deepseek-v4-pro")
         self._timeout = timeout_s
 
     @property
@@ -144,19 +144,23 @@ class AnthropicAdapter:
 
     def _parse(self, data: dict, request: LLMRequest) -> LLMResponse:
         texts, structured = [], None
-        for block in data.get("content", []):
-            if block.get("type") == "text":
-                texts.append(block.get("text", ""))
-            elif block.get("type") == "tool_use":
-                structured = block.get("input")
+        thinking_chars = 0
 
-        joined = "\n".join(texts)
+        for block in data.get("content", []):
+            btype = block.get("type")
+            if btype == "text":
+                texts.append(block.get("text", ""))
+            elif btype == "tool_use":
+                structured = block.get("input")
+            elif btype in ("thinking", "redacted_thinking"):
+                # 思考块不计入结果，但记录长度用于诊断
+                thinking_chars += len(block.get("thinking", "") or "")
+
+        joined = "\n".join(texts).strip()
         u = data.get("usage", {})
         err = None
 
         # ── 兜底检测：图片被静默丢弃 ──
-        # DeepSeek 的 deepseek-v4-pro 会把图片替换成 [Unsupported Image] 而不是报错。
-        # 不检测的话，我们会拿到"基于占位文本"的胡猜结果，还以为成功了。
         if request.needs_vision and "[Unsupported Image]" in joined:
             err = (
                 f"模型 {data.get('model', self._model)} 丢弃了图片输入"
@@ -165,6 +169,16 @@ class AnthropicAdapter:
 
         if err is None and request.schema is not None and structured is None:
             err = "模型未按 schema 返回"
+
+        # ── 兜底检测：思考模式吃光 token ──
+        # 实测：max_tokens 小时，模型把预算全用在思考上，正文为空。
+        # 不报错的话上层会当成"模型没给答案"，很难排查。
+        if err is None and not joined and thinking_chars > 0:
+            stop = data.get("stop_reason", "")
+            err = (
+                f"模型输出为空（思考消耗 {thinking_chars} 字符，stop_reason={stop}）"
+                "——请提高 max_tokens"
+            )
 
         return LLMResponse(
             text=joined,

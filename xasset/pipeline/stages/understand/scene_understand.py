@@ -50,6 +50,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from xasset.pipeline.schemas import (
@@ -61,6 +62,7 @@ from xasset.pipeline.schemas import (
 from xasset.pipeline.stage import StageInputs
 from xasset.pipeline.stages.understand.calibration import Calibrator
 from xasset.pipeline.stages.understand.contracts import (
+    RegionHint,
     RegionMask,
     ReviewResult,
     SemanticPrior,
@@ -328,6 +330,8 @@ class SceneUnderstandStage:
         masks = self._segmenter.segment(
             image, prior=prior, input_kind=input_kind
         )
+        # 把大脑的类型猜测分配到具体 mask 上
+        masks = self._assign_types(masks, prior)
         scale = self._scene_scale(masks, self._resolve_scene_config(inp.scene_type))
         return _Sketch(
             masks=masks,
@@ -335,6 +339,67 @@ class SceneUnderstandStage:
             scale=scale,
             image_height_px=image_height_px,
         )
+
+    # ── 大脑的类型 → 具体区域 ────────────────────────────────
+
+    @staticmethod
+    def _assign_types(
+        masks: list[RegionMask],
+        prior: SemanticPrior,
+    ) -> list[RegionMask]:
+        """把大脑给的区域提示，按空间位置分配到具体 mask 上。
+
+        **这是"大脑指导手"的真正落点**：大脑说"左上角是厨房"，
+        我们就把最靠左上那个 mask 标成 kitchen。
+
+        做法（刻意保守）：
+        1. 忽略无法解析方位的提示（大脑常给"中下部偏左"这类模糊描述）
+        2. 按解析出的象限给每个 mask 算分
+        3. **只在高置信匹配时才赋值**——宁可留空，也不错标
+
+        为什么不要求数量一致：
+        LLM 的计数本身不可靠（官方承认"约数"），
+        强行按序号配对会把类型错位到别的房间上。
+        """
+        if not masks or not prior.region_hints:
+            return masks
+
+        # 解析每个 hint 的方位
+        parsed: list[tuple[RegionHint, tuple[float, float]]] = []
+        for h in prior.region_hints:
+            pos = _parse_location(h.location)
+            if pos is not None:
+                parsed.append((h, pos))
+
+        if not parsed:
+            return masks
+
+        # 计算每个 mask 在整图中的相对中心（0~1）
+        centers = _mask_centers(masks)
+        if not centers:
+            return masks
+
+        used: set[int] = set()
+        for hint, (hx, hz) in parsed:
+            if not hint.region_type:
+                continue
+
+            # 找方位最接近且未被占用的 mask
+            best_idx, best_d = -1, 1e9
+            for idx, (mx, mz) in enumerate(centers):
+                if idx in used:
+                    continue
+                d = math.hypot(mx - hx, mz - hz)
+                if d < best_d:
+                    best_idx, best_d = idx, d
+
+            # **保守门限**：距离太远说明方位对不上，不赋值
+            # 0.35 ≈ 整图对角线的 1/4，再远就是瞎配
+            if best_idx >= 0 and best_d < 0.35:
+                masks[best_idx].hint_region_type = hint.region_type
+                used.add(best_idx)
+
+        return masks
 
     # ── 技法钩子 ③ 校准 ────────────────────────────────────
 
@@ -468,9 +533,19 @@ class SceneUnderstandStage:
         """推断整个场景共用的像素→米尺度。
 
         **必须共用**：各区域各算各的会抹平大小差异。
-        取最大区域用其典型面积反推（大区域统计更稳）。
 
-        局限：这是估算，不是测量。真正可靠要靠参照物（如标准门宽）。
+        取最大区域、用**"该场景最大区域的典型面积"**反推。
+        大区域统计更稳，而且"最大那块大概多大"比"某类房间多大"更抗错。
+
+        **为什么不按 region_type 查典型面积**：
+        类型来自 LLM 的**猜测**（它会认错房间）。一旦用错的类型去定全局尺度，
+        整个场景被缩放，所有区域都跟着错。
+        实测过：把最大区域误标成 hallway 后，整体面积缩了 3 倍多，
+        连硬约束都开始报"厨房面积不足"。
+
+        **所以类型只做标签，不参与几何**。
+
+        局限：这仍是估算，不是测量。真正可靠要靠参照物（如标准门宽）。
         """
         if not masks:
             return None
@@ -480,11 +555,11 @@ class SceneUnderstandStage:
         px = _mask_pixel_area(largest.mask)
         if px <= 0:
             return None
+
+        # 用"最大区域"的期望面积，**忽略类型**
         return infer_scale_from_area(
             px_area=px,
-            expected_area_m2=scene_config.typical_area(
-                largest.hint_region_type or ""
-            ),
+            expected_area_m2=scene_config.largest_region_area(),
         )
 
     def _resolve_scene_config(self, scene_type: str) -> SceneConfig:
@@ -534,6 +609,90 @@ class SceneUnderstandStage:
 
 def _mask_pixel_area(mask: list[list[bool]]) -> float:
     return float(sum(1 for row in mask for v in row if v))
+
+
+def _mask_centers(
+    masks: list[RegionMask],
+) -> list[tuple[float, float]]:
+    """每个 mask 的质心，归一化到整图的 [0,1] × [0,1]。
+
+    用所有 mask 的包围盒做参照系，这样不依赖图像实际尺寸。
+    """
+    if not masks:
+        return []
+
+    boxes = []
+    for m in masks:
+        ys = [i for i, row in enumerate(m.mask) for v in row if v]
+        xs = [j for row in m.mask for j, v in enumerate(row) if v]
+        if not ys or not xs:
+            boxes.append(None)
+            continue
+        ox, oy = m.origin_px
+        boxes.append((
+            min(xs) + ox, max(xs) + ox,
+            min(ys) + oy, max(ys) + oy,
+        ))
+
+    valid = [b for b in boxes if b is not None]
+    if not valid:
+        return []
+
+    x0 = min(b[0] for b in valid)
+    x1 = max(b[1] for b in valid)
+    y0 = min(b[2] for b in valid)
+    y1 = max(b[3] for b in valid)
+    w = max(x1 - x0, 1)
+    h = max(y1 - y0, 1)
+
+    centers = []
+    for b in boxes:
+        if b is None:
+            centers.append((0.5, 0.5))
+        else:
+            cx = ((b[0] + b[1]) / 2 - x0) / w
+            # 图像 y 向下，转成"上=0"的直觉坐标
+            cy = ((b[2] + b[3]) / 2 - y0) / h
+            centers.append((cx, cy))
+    return centers
+
+
+#: 方位词 → 归一化位置（x: 左0→右1, y: 上0→下1）
+_LOCATION_WORDS = {
+    "左上": (0.2, 0.2), "左上方": (0.2, 0.2), "左上角": (0.2, 0.2),
+    "右上": (0.8, 0.2), "右上方": (0.8, 0.2), "右上角": (0.8, 0.2),
+    "左下": (0.2, 0.8), "左下方": (0.2, 0.8), "左下角": (0.2, 0.8),
+    "右下": (0.8, 0.8), "右下方": (0.8, 0.8), "右下角": (0.8, 0.8),
+    "中央": (0.5, 0.5), "中间": (0.5, 0.5), "中心": (0.5, 0.5),
+    "中上部": (0.5, 0.25), "中下部": (0.5, 0.75),
+    "左侧": (0.2, 0.5), "左边": (0.2, 0.5),
+    "右侧": (0.8, 0.5), "右边": (0.8, 0.5),
+    "上方": (0.5, 0.2), "上部": (0.5, 0.2),
+    "下方": (0.5, 0.8), "下部": (0.5, 0.8),
+}
+
+
+def _parse_location(text: str) -> tuple[float, float] | None:
+    """把自然语言方位解析成归一化坐标。
+
+    **刻意保守**：只在能明确匹配时才返回，否则返回 None。
+    宁可少标，也不要把类型错配到别的房间上。
+    """
+    if not text:
+        return None
+    t = text.strip()
+
+    # 精确词优先
+    if t in _LOCATION_WORDS:
+        return _LOCATION_WORDS[t]
+
+    # 包含词（"中下部偏左" 里含有 "中下部"）
+    # 从长到短匹配，避免 "左侧" 抢了 "左上"
+    for word in sorted(_LOCATION_WORDS, key=len, reverse=True):
+        if word in t:
+            return _LOCATION_WORDS[word]
+
+    return None
 
 
 def _image_height_px(image) -> int | None:

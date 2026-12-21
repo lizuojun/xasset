@@ -113,11 +113,14 @@ class _Sketch:
         *,
         scale: ScaleInfo | None = None,
         image_height_px: int | None = None,
+        unsupported_reason: str | None = None,
     ) -> None:
         self.masks = masks
         self.prior = prior
         self.scale = scale
         self.image_height_px = image_height_px
+        # 能力校验未通过的原因（分割器不支持这种输入类型时）
+        self.unsupported_reason = unsupported_reason
         # 用户的纠正记录（"最高级大脑"的介入）
         self.user_corrections: list[tuple[str, str]] = []
 
@@ -232,7 +235,10 @@ class SceneUnderstandStage:
 
     def _from_image(self, inp) -> UnderstandOutput:
         """图片 → 轮廓，走「先验 → 执行 → 校准 → 复核」，支持用户随时介入。"""
-        input_kind = inp.constraints.get("input_kind", "drawing")
+        # **用户显式指定的优先**；没指定则交给大脑（LLM 看图的 image_kind）判。
+        # 为什么不能"默认 drawing"：室内输入也可能是彩图/照片/草图，
+        # 不指定的情况下硬当线条图 → 阈值分割器会静默出错。
+        user_input_kind = inp.constraints.get("input_kind")
         image = inp.image_url
         image_hpx = _image_height_px(image)
         image_stats = _image_stats(image)
@@ -246,12 +252,23 @@ class SceneUnderstandStage:
                 instruction=str(user_hint),
             ))
 
+        def _resolve_input_kind(prior) -> str:
+            """输入类型：用户指定 > LLM 判断 > 未知。
+
+            大脑的 image_kind 是 line_art/color_plan/photo；
+            与 input_kind 的 drawing/color_plan/photo 词表不同，要映射。
+            """
+            if user_input_kind:
+                return str(user_input_kind)
+            kind = getattr(prior, "image_kind", "") or ""
+            return _to_input_kind(kind)
+
         technique = Technique(
             name="understand",
             produce=lambda seed: self.produce_prior(image, inp),
             execute=lambda prior, seed: self.sketch(
                 image, inp, prior,
-                input_kind=input_kind,
+                input_kind=_resolve_input_kind(prior),
                 image_height_px=image_hpx,
             ),
             calibrate=lambda prior, sketch: self.calibrate(
@@ -341,7 +358,30 @@ class SceneUnderstandStage:
         input_kind: str,
         image_height_px: int | None,
     ) -> _Sketch:
-        """手在先验指导下分割，产出速写。"""
+        """手在先验指导下分割，产出速写。
+
+        **能力校验**：分割器先声明自己支持哪类输入（`supported_kinds`），
+        不匹配就**明确拒绝**，而不是硬切出垃圾结果。
+
+        实测教训：阈值分割器对黑白户型图有效，
+        但喂它彩图/照片/卫星图会产出一堆噪声区域（静默出错）。
+        「空结果 + 明确原因」比「错结果」安全。
+        """
+        # ── 能力校验：这个分割器支持这种输入吗？──
+        supported = getattr(self._segmenter, "supported_kinds", None)
+        if supported and input_kind not in supported:
+            # 不匹配 → 不走分割，直接返回空速写（校准会看到 0 区域）
+            return _Sketch(
+                masks=[],
+                prior=prior,
+                scale=None,
+                image_height_px=image_height_px,
+                unsupported_reason=(
+                    f"分割器 {type(self._segmenter).__name__} 不支持输入类型 "
+                    f"'{input_kind}'（支持的: {list(supported)}）"
+                ),
+            )
+
         masks = self._segmenter.segment(
             image, prior=prior, input_kind=input_kind
         )
@@ -542,6 +582,8 @@ class SceneUnderstandStage:
             "user_corrections": (
                 list(sketch.user_corrections) if sketch else []
             ),
+            # 能力校验未通过的原因（分割器不支持这种输入）
+            "unsupported_reason": getattr(sketch, "unsupported_reason", None),
         }
         # ── 尺度信息（支撑像素↔米制换算，IoU 评估与叠加渲染都要用）──
         # 之前只留在 Stage 内部，外部渲染只能靠估算凑一个 ppm —— 会让叠加图失真。
@@ -783,6 +825,29 @@ def _parse_location(text: str) -> tuple[float, float] | None:
             return _LOCATION_WORDS[word]
 
     return None
+
+
+#: LLM 的 image_kind 词表 → 我们 input_kind 的词表。
+#: 大脑说 "line_art"，分割器认 "drawing" —— 两者词不同，要映射。
+_IMAGE_KIND_TO_INPUT_KIND = {
+    "line_art": "drawing",
+    "color_plan": "color_plan",
+    "photo": "photo",
+    "sketch": "sketch",
+    "concept": "concept",      # 概念图
+    "concept_art": "concept",
+}
+
+
+def _to_input_kind(image_kind: str) -> str:
+    """把 LLM 的 image_kind 映射成 input_kind。
+
+    **映射不上返回空字符串**——那样能力校验会拒绝（没有分割器支持空类型），
+    比"默认成 drawing"安全（默认成 drawing 会把彩图当线条图硬切）。
+    """
+    if not image_kind:
+        return ""
+    return _IMAGE_KIND_TO_INPUT_KIND.get(image_kind.strip().lower(), "")
 
 
 def _image_height_px(image) -> int | None:

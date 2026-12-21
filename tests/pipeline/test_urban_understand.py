@@ -235,6 +235,7 @@ def test_image_route_accepts_injected_segmenter(tmp_path):
     img.write_bytes(b"\x89PNG\r\n\x1a\n")
     inp = PipelineInput(
         input_type="image", scene_type="urban", image_url=str(img),
+        constraints={"input_kind": "drawing"},
     )
     stage = UrbanUnderstandStage(
         use_multimodal_brain=False, segmenter=_FixedSegmenter(),
@@ -244,6 +245,32 @@ def test_image_route_accepts_injected_segmenter(tmp_path):
     assert out.regions[0].boundary.points
     # 图片路线拿不到逐区域高度：贴地/立体由 region_type 决定（region_type 为空 → None）
     assert out.regions[0].region_type == ""
+
+
+def test_image_route_without_input_kind_is_rejected(tmp_path):
+    """没指定 input_kind 又没大脑判断 → 拒绝，不硬切。
+
+    （旧行为是默认 drawing；那样彩图/照片会被当线条图硬切 → 静默出错）
+    """
+    from xasset.pipeline.stages.understand.contracts import RegionMask
+
+    class _FixedSegmenter:
+        supported_kinds = ("drawing",)
+
+        def segment(self, image, *, prior=None, input_kind="drawing"):
+            return [RegionMask([[True] * 30 for _ in range(30)], origin_px=(0, 0))]
+
+    img = tmp_path / "site.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    inp = PipelineInput(
+        input_type="image", scene_type="urban", image_url=str(img),
+    )
+    stage = UrbanUnderstandStage(
+        use_multimodal_brain=False, segmenter=_FixedSegmenter(),
+    )
+    out = stage.run(StageInputs(inp, {}))
+    assert out.regions == []
+    assert out.attrs["technique_trace"].get("unsupported_reason")
 
 
 # ── 阶段契约 / 与 house 的关系 ───────────────────────────────────────────

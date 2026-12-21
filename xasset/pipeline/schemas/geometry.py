@@ -43,12 +43,33 @@ class RegionGeometry(BaseModel):
     ceiling: SubMesh | None = None
     walls: list[WallSegmentMesh] = Field(default_factory=list)
 
+    # ── 分组（同层多房 / 多层多房）──────────────────────────────
+    # 按契约原则「场景特有信息一律进 attrs」，
+    # 楼层/建筑归属用**显式字段**（常用、要排序）+ attrs（其余）。
+    #
+    # 默认值 = 单层单房（已有数据的形态不破坏）。
+    level: int = 0                  # 楼层序号，0 = 首层
+    building_id: str = "building_0"  # 所属建筑
+    attrs: dict = Field(default_factory=dict)  # 场景特有信息
+
 
 class SceneMesh(BaseModel):
     """整个场景的几何集合。"""
 
     regions: list[RegionGeometry] = Field(default_factory=list)
     floor_offset: float = 0.0
+
+    # 场景级信息（同样默认值兼容单层单房）
+    level_count: int = 1            # 楼层总数
+    building_count: int = 1         # 建筑数量
+
+    def regions_of_level(self, level: int) -> list[RegionGeometry]:
+        """取某层的所有区域几何。"""
+        return [r for r in self.regions if r.level == level]
+
+    def regions_of_building(self, building_id: str) -> list[RegionGeometry]:
+        """取某栋建筑的所有区域几何。"""
+        return [r for r in self.regions if r.building_id == building_id]
 
 
 class GeometryOutput(BaseModel):

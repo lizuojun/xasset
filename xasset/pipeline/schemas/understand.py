@@ -28,6 +28,8 @@ class SceneRegion(BaseModel):
       - 一个垂直范围（elevation）
       - 轮廓上的语义（semantics：开口 / 固定边）
       - 场景特有的其它信息（attrs）
+
+    分组字段（level / building_id）默认值 = 单层单房，**兼容已有数据**。
     """
 
     region_id: str
@@ -37,6 +39,8 @@ class SceneRegion(BaseModel):
     elevation: ElevationRange = Field(default_factory=ElevationRange)  # ★ 垂直范围
     semantics: ContourSemantics = Field(default_factory=ContourSemantics)  # ★ 轮廓语义
     priority: int = 0                      # 同类型主次：0=无，1=主，2+=次
+    level: int = 0                         # 楼层序号：0=首层（单层默认）
+    building_id: str = "building_0"        # 所属建筑（单栋默认）
     attrs: dict = Field(default_factory=dict)   # 场景特有信息一律进这里
 
 

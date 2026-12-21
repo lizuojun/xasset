@@ -69,6 +69,11 @@ from xasset.pipeline.stages.understand.contracts import (
     SemanticPrior,
     empty_prior,
 )
+from xasset.pipeline.stages.understand.corrections import (
+    RegionView,
+    StructuredCorrection,
+    parse_correction,
+)
 from xasset.pipeline.stages.understand.interfaces import (
     ImageUnderstander,
     RegionSegmenter,
@@ -123,6 +128,8 @@ class _Sketch:
         self.unsupported_reason = unsupported_reason
         # 用户的纠正记录（"最高级大脑"的介入）
         self.user_corrections: list[tuple[str, str]] = []
+        # 已理解并应用的结构化纠正（LLM 解析后的结果，落到 SceneRegion 上）
+        self.corrections: list[StructuredCorrection] = []
 
     def __repr__(self) -> str:
         return (
@@ -219,7 +226,9 @@ class SceneUnderstandStage:
 
         # 路线 0：结构化输入，不走视觉
         if inp.scene_vector:
-            return self._from_scene_vector(inp)
+            output = self._from_scene_vector(inp)
+            # 用户纠正同样要对结构化路线生效（原来只接了图片路线）
+            return self._apply_corrections_to_output(output, inp)
 
         # 路线 1：图片输入，走完整 Artist 技法
         if inp.image_url or inp.input_type in ("image", "concept_art"):
@@ -243,14 +252,11 @@ class SceneUnderstandStage:
         image_hpx = _image_height_px(image)
         image_stats = _image_stats(image)
 
-        # 用户可以通过 PipelineInput.constraints 传指令（最简路径）
-        initial = list(self._initial_interventions)
-        user_hint = inp.constraints.get("user_instruction")
-        if user_hint:
-            initial.append(Intervention(
-                stage=TechniqueStage.AFTER_PRODUCE,
-                instruction=str(user_hint),
-            ))
+        # 用户纠正的三种入口统一收集（见 `_intervention_list_for`）：
+        #   SceneUnderstandStage(interventions=[...])
+        #   PipelineInput.constraints["user_instruction"]
+        #   intervention_source 回调
+        initial = self._intervention_list_for(inp)
 
         def _resolve_input_kind(prior) -> str:
             """输入类型：用户指定 > LLM 判断 > 未知。
@@ -303,33 +309,142 @@ class SceneUnderstandStage:
         - 在 `AFTER_EXECUTE` 阶段 → 修正具体区域（"这块是餐厅不是客厅"）
         - 在 `AFTER_CALIBRATE` 阶段 → 由技法清空误判
 
-        **当前实现**：支持 `override` 直接替换；
-        自然语言指令的记录进 `attrs`，等接入 LLM 后再解析成结构化修正。
+        实现分两步：
+
+        1. **记录**：所有纠正都进 `Sketch.user_corrections`（便于追溯），
+           不论是什么阶段、有没有目标；
+        2. **解析**：自然语言 → `StructuredCorrection`
+           （见 `corrections.parse_correction`，目标指代 + 类型归一化都交给 LLM），
+           再应用：
+
+           | 目标对象 | 应用方式 |
+           |---------|---------|
+           | `_Sketch` | 记到匹配的 mask 的 `hint_region_type`（按 mask 位置对 `region_N`） |
+           | `UnderstandOutput` | **直接改 `SceneRegion.region_type`** |
+
+        **降级**：LLM 不可用 / 解析不了 / 没有可应用的目标 →
+        什么都不改，原有结果保留（纠正失败不应让流程崩）。
         """
-        # 1. 有明确 override → 直接替换
+        # 1. 有明确 override → 直接替换（跳过 LLM）
         if intervention.override is not None:
             return intervention.override
 
-        # 2. 针对具体区域的自然语言纠正
-        if stage is TechniqueStage.AFTER_EXECUTE and intervention.target_id:
-            if isinstance(target, _Sketch):
-                # 用户说"这块是餐厅" → 记在对应 mask 的提示类型上
-                for rm in target.masks:
-                    if getattr(rm, "_user_target", None) == intervention.target_id:
-                        rm.hint_region_type = intervention.instruction
-                        break
-                target.user_corrections = getattr(target, "user_corrections", [])
-                target.user_corrections.append(
-                    (intervention.target_id, intervention.instruction)
-                )
+        instruction = (intervention.instruction or "").strip()
+        if not instruction:
             return target
 
-        # 3. 记下来（将来交给 LLM 解析成结构化修正）
+        # 2. 先记录（所有阶段的纠正都留痕）
         if isinstance(target, _Sketch):
-            target.user_corrections = getattr(target, "user_corrections", [])
             target.user_corrections.append(
-                (intervention.target_id or "*", intervention.instruction)
+                (intervention.target_id or "*", instruction)
             )
+
+        # 3. 解析 + 应用（只在 AFTER_EXECUTE 阶段动结果；别的阶段只留痕）
+        if stage is not TechniqueStage.AFTER_EXECUTE:
+            return target
+
+        correction = self._parse_intervention(intervention, target)
+        if correction is None or not correction.ok:
+            # 解析不了 / 对不上号 → 保留原结果
+            return target
+
+        return self._apply_correction(target, correction, intervention)
+
+    # ── 纠正解析与应用 ────────────────────────────────────────
+
+    def _parse_intervention(
+        self,
+        intervention: Intervention,
+        target: Any,
+    ) -> StructuredCorrection | None:
+        """把一条介入解析成 `StructuredCorrection`。
+
+        目标对象是 `_Sketch` → 用 mask 的几何描述（area / 位置）给 LLM 看；
+        是 `UnderstandOutput` → 用区域的描述。
+        """
+        if isinstance(target, _Sketch):
+            regions = self._sketch_region_views(target)
+        else:
+            regions = list(getattr(target, "regions", []) or [])
+
+        if not regions:
+            # 还没有区域可改（如分割器没产出）→ 无从解析
+            return None
+
+        return parse_correction(
+            intervention.instruction,
+            regions,
+            scene_config=self._scene_config,
+            target_id=intervention.target_id,
+        )
+
+    @staticmethod
+    def _sketch_region_views(sketch: _Sketch) -> list:
+        """把 sketch 的 mask 转成给 LLM 看的区域描述（`RegionView`）。
+
+        mask 只有像素，没有"面积"和"米制位置"——用像素统计近似：
+        像素面积、mask 中心（相对整图归一化）。这样 LLM 的"那块最大的"
+        才能对上号。
+
+        **编号必须和 `_sketch_to_regions` 一致**：那里按 `enumerate(sketch.masks)`
+        的**原始下标**生成 `region_{idx}`（空 mask 会跳过但占着编号），
+        所以这里也用原始下标，不能先过滤再编号 —— 否则会错位一格。
+
+        注意：这里只是**描述**用的视图，不参与几何。
+        """
+        masks = list(sketch.masks)
+        if not masks:
+            return []
+
+        # 只对非空 mask 算中心；空 mask 给 (0.5, 0.5)，但保留原始编号
+        non_empty = [(i, m) for i, m in enumerate(masks) if m.mask]
+        centers = _mask_centers([m for _, m in non_empty])
+        center_by_idx = {
+            i: (centers[k] if k < len(centers) else (0.5, 0.5))
+            for k, (i, _) in enumerate(non_empty)
+        }
+
+        views = []
+        for idx, m in enumerate(masks):
+            if not m.mask:
+                continue
+            cx, cz = center_by_idx.get(idx, (0.5, 0.5))
+            views.append(RegionView(
+                f"region_{idx}",
+                region_type=m.hint_region_type or "",
+                # 面积用像素数近似（LLM 只需要相对大小；真米制面积落地后才有）
+                area=_mask_pixel_area(m.mask),
+                center=(cx, cz),
+            ))
+        return views
+
+    def _apply_correction(
+        self,
+        target: Any,
+        correction: StructuredCorrection,
+        intervention: Intervention,
+    ) -> Any:
+        """把 `StructuredCorrection` 应用到目标对象上。
+
+        - `_Sketch`：改对应 mask 的 `hint_region_type`（落地时写进 region_type），
+          同时记录到 `sketch.corrections`；
+        - `UnderstandOutput`：**直接改对应 SceneRegion.region_type**。
+
+        只改现有字段的取值（`region_type`），不新增/不改契约字段。
+        """
+        if isinstance(target, _Sketch):
+            for idx, rm in enumerate(target.masks):
+                if f"region_{idx}" == correction.target:
+                    rm.hint_region_type = correction.value
+                    break
+            target.corrections.append(correction)
+            return target
+
+        # UnderstandOutput 路线（如 scene_vector 输入）
+        for region in getattr(target, "regions", []) or []:
+            if getattr(region, "region_id", None) == correction.target:
+                region.region_type = correction.value
+                break
         return target
 
     # ── 技法钩子 ① 大脑：出先验 ─────────────────────────────
@@ -582,6 +697,16 @@ class SceneUnderstandStage:
             "user_corrections": (
                 list(sketch.user_corrections) if sketch else []
             ),
+            # 已解析并应用的纠正（LLM 理解后的结构化结果，不在 = 没生效）
+            "applied_corrections": [
+                {
+                    "target": c.target,
+                    "operation": c.operation,
+                    "value": c.value,
+                    "reason": c.reason,
+                }
+                for c in (sketch.corrections if sketch else [])
+            ],
             # 能力校验未通过的原因（分割器不支持这种输入）
             "unsupported_reason": getattr(sketch, "unsupported_reason", None),
         }
@@ -594,6 +719,91 @@ class SceneUnderstandStage:
             }
         if image_height_px := (sketch.image_height_px if sketch else None):
             output.attrs["image_height_px"] = int(image_height_px)
+        return output
+
+    # ── 用户纠正：落到产物（结构化输入路线也要生效）──────────
+
+    def _intervention_list_for(self, inp) -> list[Intervention]:
+        """收集本次运行生效的介入列表。
+
+        三个入口合并（顺序：显式 interventions → 回调 → constraints 里的
+        user_instruction）：
+        - ``SceneUnderstandStage(interventions=[...])``
+        - ``PipelineInput.constraints["user_instruction"]``
+        - ``intervention_source`` 回调（每个介入点询问一次，这里只问
+          ``AFTER_EXECUTE`` 这一种 —— 这是纠正"结果"的介入点）
+        """
+        items: list[Intervention] = list(self._initial_interventions)
+
+        user_hint = (inp.constraints or {}).get("user_instruction")
+        if user_hint:
+            items.append(Intervention(
+                stage=TechniqueStage.AFTER_EXECUTE,
+                instruction=str(user_hint),
+            ))
+
+        if self._intervention_source is not None:
+            try:
+                iv = self._intervention_source(TechniqueStage.AFTER_EXECUTE)
+            except Exception:
+                iv = None
+            if iv is not None:
+                items.append(iv)
+        return items
+
+    def _apply_corrections_to_output(
+        self,
+        output: UnderstandOutput,
+        inp,
+    ) -> UnderstandOutput:
+        """把用户纠正应用到已经有 `regions` 的 UnderstandOutput 上。
+
+        图片路线的介入已经由技法（`apply_user_correction`）在 sketch 上应用；
+        这里负责**结构化输入路线**（scene_vector —— 不走技法）以及任何
+        "产物已成型"之后仍然生效的纠正。
+
+        降级：LLM 不可用 / 解析不了 → 什么都不改，原有结果保留。
+        """
+        applied: list[StructuredCorrection] = []
+        for iv in self._intervention_list_for(inp):
+            if iv.override is not None:
+                continue
+            instruction = (iv.instruction or "").strip()
+            if not instruction:
+                continue
+
+            correction = parse_correction(
+                instruction,
+                output.regions,
+                scene_config=self._scene_config,
+                target_id=iv.target_id,
+            )
+            if correction is None or not correction.ok:
+                continue
+
+            for region in output.regions:
+                if region.region_id == correction.target:
+                    region.region_type = correction.value
+                    break
+            applied.append(correction)
+
+        if applied:
+            trace = output.attrs.setdefault("technique_trace", {})
+            trace.setdefault("user_corrections", [])
+            trace["user_corrections"] = list(trace["user_corrections"]) + [
+                (c.target or "*", c.instruction) for c in applied
+            ]
+            trace["applied_corrections"] = list(
+                trace.get("applied_corrections", [])
+            ) + [
+                {
+                    "target": c.target,
+                    "operation": c.operation,
+                    "value": c.value,
+                    "reason": c.reason,
+                }
+                for c in applied
+            ]
         return output
 
     # ── 尺度推断 ────────────────────────────────────────────

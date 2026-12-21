@@ -1,0 +1,52 @@
+{
+  "_comment": "城市/室外场景（urban）定义 —— 场景知识的唯一权威来源。代码不得硬编码这些值。",
+  "_purpose": "与 house 同一套契约：urban 只是 region_types / elevation 语义不同，字段完全一样。",
+  "_thresholds": "面积区间是**初始经验值**（待用真实小区/公园数据校正，见 docs/workflow.md 数据流程）",
+
+  "scene": "urban",
+  "version": 1,
+  "display_name": "城市/室外",
+
+  "region_types": {
+    "road": {
+      "display_name": "道路",
+      "typical_area_m2": [200.0, 6000.0]
+    },
+    "plaza": {
+      "display_name": "广场",
+      "typical_area_m2": [150.0, 5000.0]
+    },
+    "green_space": {
+      "display_name": "绿地",
+      "typical_area_m2": [100.0, 8000.0]
+    },
+    "parking": {
+      "display_name": "停车场",
+      "typical_area_m2": [120.0, 3000.0]
+    },
+    "building_footprint": {
+      "display_name": "建筑基底",
+      "typical_area_m2": [40.0, 2000.0]
+    },
+    "courtyard": {
+      "display_name": "内院/中庭",
+      "typical_area_m2": [30.0, 800.0]
+    },
+    "water_feature": {
+      "display_name": "水体",
+      "typical_area_m2": [50.0, 5000.0]
+    },
+    "playground": {
+      "display_name": "活动场地",
+      "typical_area_m2": [80.0, 1200.0]
+    }
+  },
+
+  "_fallback_comment": "未知 region_type 的兜底面积区间（urban 普遍比室内大）",
+  "fallback_typical_area_m2": [100.0, 3000.0],
+
+  "_height_comment": "geometry 阶段把轮廓拉成 3D 时的兜底高度（米）。urban 的建筑基底用这个；地面类区域 elevation 通常为 0",
+  "default_room_height": 15.0,
+
+  "rules_file": "rules.json"
+}

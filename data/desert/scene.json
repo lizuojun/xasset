@@ -1,0 +1,40 @@
+{
+  "_comment": "沙漠场景（desert）定义 —— 场景知识的唯一权威来源。代码不得硬编码这些值。",
+  "_purpose": "与 house/urban 同一套契约：desert 只是 region_types / elevation 语义不同。",
+  "_thresholds": "面积区间是**初始经验值**（待用真实沙漠数据校正）",
+
+  "scene": "desert",
+  "version": 1,
+  "display_name": "沙漠",
+
+  "region_types": {
+    "dune": {
+      "display_name": "沙丘",
+      "typical_area_m2": [500.0, 50000.0]
+    },
+    "gravel_plain": {
+      "display_name": "砾漠",
+      "typical_area_m2": [500.0, 40000.0]
+    },
+    "oasis": {
+      "display_name": "绿洲",
+      "typical_area_m2": [100.0, 8000.0]
+    },
+    "dry_riverbed": {
+      "display_name": "干河床",
+      "typical_area_m2": [200.0, 15000.0]
+    },
+    "rock_area": {
+      "display_name": "岩区",
+      "typical_area_m2": [200.0, 20000.0]
+    }
+  },
+
+  "_fallback_comment": "未知 region_type 的兜底面积区间",
+  "fallback_typical_area_m2": [200.0, 20000.0],
+
+  "_height_comment": "geometry 阶段兜底高度（米）。desert 的 elevation 语义是**沙丘起伏高度**（数米-百余米）",
+  "default_room_height": 20.0,
+
+  "rules_file": "rules.json"
+}

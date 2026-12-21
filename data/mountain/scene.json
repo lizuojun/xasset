@@ -1,0 +1,48 @@
+{
+  "_comment": "山林场景（mountain）定义 —— 场景知识的唯一权威来源。代码不得硬编码这些值。",
+  "_purpose": "与 house/urban 同一套契约：mountain 只是 region_types / elevation 语义不同。",
+  "_thresholds": "面积区间是**初始经验值**（待用真实山地数据校正）",
+
+  "scene": "mountain",
+  "version": 1,
+  "display_name": "山林",
+
+  "region_types": {
+    "ridge": {
+      "display_name": "山脊",
+      "typical_area_m2": [500.0, 50000.0]
+    },
+    "forest_patch": {
+      "display_name": "林块",
+      "typical_area_m2": [400.0, 40000.0]
+    },
+    "grass_slope": {
+      "display_name": "草坡",
+      "typical_area_m2": [300.0, 30000.0]
+    },
+    "valley": {
+      "display_name": "溪谷",
+      "typical_area_m2": [200.0, 20000.0]
+    },
+    "stream": {
+      "display_name": "溪流",
+      "typical_area_m2": [100.0, 8000.0]
+    },
+    "clearing": {
+      "display_name": "林间空地",
+      "typical_area_m2": [100.0, 5000.0]
+    },
+    "cliff": {
+      "display_name": "崖壁",
+      "typical_area_m2": [50.0, 5000.0]
+    }
+  },
+
+  "_fallback_comment": "未知 region_type 的兜底面积区间",
+  "fallback_typical_area_m2": [300.0, 20000.0],
+
+  "_height_comment": "geometry 阶段兜底高度（米）。mountain 的 elevation 语义是**海拔跨度**（可达数百米）",
+  "default_room_height": 300.0,
+
+  "rules_file": "rules.json"
+}

@@ -53,5 +53,8 @@
   "_fallback_comment": "遇到未知 region_type 时用的兜底面积区间（避免代码里再写一份默认值）",
   "fallback_typical_area_m2": [8.0, 25.0],
 
+  "_height_comment": "geometry 阶段把轮廓拉成 3D 时的兜底层高（米）：区域 elevation.high 为空时使用",
+  "default_room_height": 2.8,
+
   "rules_file": "rules.json"
 }

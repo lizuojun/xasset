@@ -282,3 +282,134 @@ def _resolve_image_path(image: Any) -> str | None:
         p = Path(image)
         return str(p) if p.exists() else None
     return None
+
+
+# ── 复核（ResultReviewer 的真实实现）────────────────────────────────────
+
+REVIEW_SYSTEM_PROMPT = """你是一个建筑图纸分析助手，正在复核一次自动识别的结果。
+
+你的任务：对照原图，检查自动识别出的房间轮廓**有没有明显错误**。
+
+重点看这几类问题：
+1. 有没有漏掉的房间（图上有房间，但识别没覆盖到）
+2. 有没有边界明显不对的（轮廓吃进了墙里、跨到了别的房间、形状明显不符）
+3. 有没有重复识别的（同一间房被分成两块）
+
+注意：
+- 你**不需要**给出精确坐标
+- 只指出**明显的问题**，小的偏差不用提
+- 如果没什么问题，就说没问题
+
+按以下 JSON 格式回答（只输出 JSON）：
+{
+  "ok": true,
+  "issues": ["房间 X 的轮廓吃进了墙里"],
+  "comment": "整体识别合理"
+}"""
+
+REVIEW_USER_PROMPT = """这是原图，以及自动识别出的 {count} 个房间区域：
+
+{region_list}
+
+请对照原图复核，找出明显错误。"""
+
+
+class MultimodalReviewer:
+    """用多模态 LLM 做结果复核 —— 让大脑看结果指问题。
+
+    这是"互相加强"的关键：算法自己不知道自己错了，
+    但大脑看一眼就能发现"这块把墙吃进去了"。
+
+    能力边界同 MultimodalUnderstander：需要视觉，走云端。
+    不可用时**返回 ok=True**（不阻断）—— 但要能在 trace 里看到。
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        max_tokens: int = 2048,
+    ) -> None:
+        self._model = model
+        self._max_tokens = max_tokens
+
+    def review(
+        self,
+        image: Any,
+        regions: list,
+        *,
+        scene_type: str = "house",
+    ) -> "ReviewResult":
+        """对照原图和识别结果，指出问题。"""
+        from xasset.pipeline.stages.understand.contracts import ReviewResult
+
+        image_path = _resolve_image_path(image)
+        if image_path is None or not MultimodalUnderstander._is_backend_ready():
+            return ReviewResult(overall_ok=True, comment="(复核跳过：大脑不可用)")
+
+        # 把识别结果压缩成给 LLM 看的文本（区域 id + 面积 + 大致位置）
+        region_list = _describe_regions(regions)
+        request = LLMRequest(
+            stage_key="understand",
+            messages=[
+                Message.system(REVIEW_SYSTEM_PROMPT),
+                Message.user(
+                    REVIEW_USER_PROMPT.format(
+                        count=len(regions), region_list=region_list
+                    ),
+                    Part.image_of(image_path),
+                ),
+            ],
+            max_tokens=self._max_tokens,
+            temperature=0.2,
+        )
+
+        try:
+            resp = call_llm(request)
+        except (ProviderUnavailable, CapabilityMismatch, LLMError):
+            return ReviewResult(overall_ok=True, comment="(复核跳过：大脑不可用)")
+
+        if not resp.ok or not resp.text:
+            return ReviewResult(overall_ok=True, comment="(复核无响应)")
+
+        return _parse_review(resp.text)
+
+
+def _describe_regions(regions: list) -> str:
+    """把区域列表压成给 LLM 看的简短描述。"""
+    if not regions:
+        return "(没有识别出任何区域)"
+
+    lines = []
+    for r in regions:
+        pts = getattr(getattr(r, "boundary", None), "points", []) or []
+        if pts:
+            cx = sum(p[0] for p in pts) / len(pts)
+            cz = sum(p[1] for p in pts) / len(pts)
+            pos = f"中心约({cx:.1f}, {cz:.1f})"
+        else:
+            pos = "无坐标"
+        rtype = getattr(r, "region_type", "") or "(未标注)"
+        area = getattr(r, "area", 0) or 0
+        lines.append(
+            f"- {getattr(r, 'region_id', '?')}: {rtype}, "
+            f"面积 {area:.1f}m², {pos}"
+        )
+    return "\n".join(lines)
+
+
+def _parse_review(text: str) -> "ReviewResult":
+    """解析复核的 JSON 输出。"""
+    from xasset.pipeline.stages.understand.contracts import ReviewResult
+
+    raw = _extract_json(text)
+    if raw is None:
+        return ReviewResult(overall_ok=True, comment="(复核输出无法解析)")
+
+    issues = [str(x) for x in (raw.get("issues") or []) if x]
+    ok = bool(raw.get("ok", True)) and not issues
+    return ReviewResult(
+        overall_ok=ok,
+        issues=issues,
+        comment=str(raw.get("comment", "")),
+    )

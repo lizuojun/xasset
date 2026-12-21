@@ -14,6 +14,16 @@ from xasset.tools.geometry.uv import (
     compute_wall_uv,
     map_uv_planar,
 )
+from xasset.tools.geometry.extrude import (
+    DEGENERATE_AREA,
+    DEGENERATE_LEN,
+    extrude_flat,
+    extrude_polygon,
+    extrude_wall,
+    face_normal,
+    quad_area,
+    signed_area,
+)
 from xasset.tools.geometry.normalize import (
     normalize_polygon,
     normalize_scene_vector,
@@ -30,4 +40,13 @@ __all__ = [
     "normalize_polygon",
     "normalize_scene_vector",
     "NormalizeResult",
+    # 2D → 3D 拉伸（geometry 阶段）
+    "extrude_flat",
+    "extrude_wall",
+    "extrude_polygon",
+    "face_normal",
+    "quad_area",
+    "signed_area",
+    "DEGENERATE_AREA",
+    "DEGENERATE_LEN",
 ]

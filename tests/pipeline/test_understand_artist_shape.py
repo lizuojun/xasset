@@ -84,17 +84,21 @@ class _FakeReviewer:
 
 def test_default_brain_is_multimodal():
     """默认用多模态大脑（LLM 不可用时内部降级为空先验）。"""
-    from xasset.pipeline.stages.understand.multimodal import MultimodalUnderstander
+    from xasset.pipeline.stages.understand.multimodal import (
+        MultimodalReviewer,
+        MultimodalUnderstander,
+    )
 
     s = SceneUnderstandStage()
     assert isinstance(s._understander, MultimodalUnderstander)
-    # 复核仍是 stub（本轮只做前置理解）
-    assert isinstance(s._reviewer, StubReviewer)
+    # 复核也走多模态（大脑看结果指问题）
+    assert isinstance(s._reviewer, MultimodalReviewer)
 
 
 def test_can_disable_multimodal_brain():
     s = SceneUnderstandStage(use_multimodal_brain=False)
     assert isinstance(s._understander, StubUnderstander)
+    assert isinstance(s._reviewer, StubReviewer)
 
 
 def test_roles_are_injectable():

@@ -57,10 +57,26 @@ def _is_ear(poly: list[list[float]], i: int) -> bool:
 def ear_cut_triangulation(poly: list[list[float]]) -> list[list[int]]:
     """
     Ear-cut triangulate a simple polygon (2D, XZ).
-    Polygon must be CCW. Returns list of [i, j, k] index triples into original poly.
+
+    返回 list of [i, j, k]，**索引指向传入的 poly 原始顶点顺序**（无论 CW/CCW）。
+
+    Notes
+    -----
+    内部需要 CCW 才能做耳切。若传入是 CW，会先反转顶点数组——
+    但**反转后必须把索引映射回原列表**，否则返回的三角形指向错误顶点。
+    （这个 bug 曾存在：L 形 CW 输入剖出的三角形面积和 9.0，正确应为 5.0。）
     """
-    if check_poly_clock(poly):
+    n = len(poly)
+    if n < 3:
+        return []
+
+    # 若为 CW，内部反转成 CCW；同时记录 → 原索引的映射
+    flipped = bool(check_poly_clock(poly))
+    if flipped:
         poly = poly[::-1]
+        to_original = lambda i: n - 1 - i
+    else:
+        to_original = lambda i: i
 
     tris = []
     remaining = list(range(len(poly)))
@@ -82,7 +98,9 @@ def ear_cut_triangulation(poly: list[list[float]]) -> list[list[int]]:
 
     if len(remaining) == 3:
         tris.append(remaining[:])
-    return tris
+
+    # 索引映射回传入 poly 的原始顺序
+    return [[to_original(i) for i in t] for t in tris]
 
 
 def build_polygon_mesh(

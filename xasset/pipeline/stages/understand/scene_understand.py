@@ -168,7 +168,16 @@ class SceneUnderstandStage:
         else:
             self._understander = StubUnderstander()
 
-        self._reviewer = reviewer or StubReviewer()
+        # 复核：同样跟 use_multimodal_brain 开关走
+        if reviewer is not None:
+            self._reviewer = reviewer
+        elif use_multimodal_brain:
+            from xasset.pipeline.stages.understand.multimodal import (
+                MultimodalReviewer,
+            )
+            self._reviewer = MultimodalReviewer()
+        else:
+            self._reviewer = StubReviewer()
 
         # 手（默认阈值分割，对线条图纸有效）
         if segmenter is not None:

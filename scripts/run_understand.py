@@ -112,7 +112,17 @@ def main() -> int:
     # 渲染时要按 px_col = x*ppm, px_row = H - z*ppm 映射回图片。
     print("[4/5] 渲染对比图")
 
-    ppm, _ = _fit_ppm(img, out.regions)
+    # 优先用 Stage 输出的真实 ppm（准确）；没有才退回估算。
+    scale_info = (out.attrs or {}).get("scale") or {}
+    real_ppm = scale_info.get("pixels_per_meter")
+    if real_ppm:
+        ppm = float(real_ppm)
+        source = "Stage 输出"
+    else:
+        ppm, _ = _fit_ppm(img, out.regions)
+        source = "估算（Stage 未输出 ppm）"
+    print(f"      ppm = {ppm:.2f}（{source}）")
+
     compare = out_dir / "compare.png"
     render_side_by_side(
         img_path, out.regions, compare,

@@ -521,6 +521,15 @@ class SceneUnderstandStage:
                 list(sketch.user_corrections) if sketch else []
             ),
         }
+        # ── 尺度信息（支撑像素↔米制换算，IoU 评估与叠加渲染都要用）──
+        # 之前只留在 Stage 内部，外部渲染只能靠估算凑一个 ppm —— 会让叠加图失真。
+        if sketch is not None and sketch.scale is not None:
+            output.attrs["scale"] = {
+                "pixels_per_meter": sketch.scale.pixels_per_meter,
+                "image_height_px": sketch.image_height_px,
+            }
+        if image_height_px := (sketch.image_height_px if sketch else None):
+            output.attrs["image_height_px"] = int(image_height_px)
         return output
 
     # ── 尺度推断 ────────────────────────────────────────────

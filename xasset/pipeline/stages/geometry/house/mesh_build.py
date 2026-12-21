@@ -118,15 +118,22 @@ def _submesh(role: str, region_id: str, mesh: dict) -> SubMesh | None:
     )
 
 
+def _level_base_y(level: int, level_height: float) -> float:
+    """第 N 层的底面绝对高度 = N × 层高。"""
+    return float(level) * float(level_height)
+
+
 def build_region_geometry(
     region: SceneRegion,
     *,
     default_height: float = DEFAULT_ROOM_HEIGHT,
+    level_height: float = DEFAULT_ROOM_HEIGHT,
 ) -> RegionGeometry | None:
     """把单个区域拉成 RegionGeometry；轮廓退化（<3 点 / 面积为零）返回 None。
 
     高度：elevation.high 为 None 时用 default_height 兜底；
     elevation.high <= elevation.low（高度为零的退化体）时只出 floor，不出墙/顶。
+     multilayer：本层所有顶点整体抬高 level × level_height（第 N 层底面 = N × 层高）。
     分组：`region.level` / `region.building_id` 原样透传到 RegionGeometry
     （缺省即单层单房：0 / "building_0"）。
     """
@@ -134,12 +141,15 @@ def build_region_geometry(
     if len(points) < 3:
         return None
 
-    y_low = float(region.elevation.low or 0.0)
+    level = int(region.level)
+    base_y = _level_base_y(level, level_height)
+
+    y_low = float(region.elevation.low or 0.0) + base_y
     y_high = region.elevation.high
     if y_high is None:
         y_high = y_low + default_height
     else:
-        y_high = float(y_high)
+        y_high = float(y_high) + base_y
 
     floor_mesh = extrude_flat(points, y_low, up=True)
     floor = _submesh("floor", region.region_id, floor_mesh)
@@ -149,8 +159,9 @@ def build_region_geometry(
     geometry = RegionGeometry(
         region_id=region.region_id,
         floor=floor,
-        level=int(region.level),
+        level=level,
         building_id=str(region.building_id),
+        level_base_y=base_y,
     )
 
     # 高度退化（零层高）：只有地板，不是错误
@@ -184,13 +195,28 @@ class MeshBuildStage:
     requires = ["understand"]
     output_type = GeometryOutput
 
-    def __init__(self, wall_thickness: float = 0.2, orchestrator=None) -> None:
+    def __init__(
+        self,
+        wall_thickness: float = 0.2,
+        orchestrator=None,
+        level_height: float | None = None,
+    ) -> None:
         self._wall_thickness = wall_thickness
         self._orchestrator = orchestrator
+        if level_height is not None:
+            level_height = float(level_height)
+            if level_height <= 0:
+                raise ValueError(f"level_height 必须为正数（米），得到 {level_height}")
+        self._level_height = level_height
+
+    def _resolve_level_height(self, default_height: float) -> float:
+        """层高：显式参数优先，否则跟随场景配置的兜底层高。"""
+        return self._level_height if self._level_height is not None else default_height
 
     def run(self, inputs: StageInputs) -> GeometryOutput:
         understand = inputs.understand
         default_height = _load_default_room_height(understand.scene_type)
+        level_height = self._resolve_level_height(default_height)
 
         # 同层多个房子：每个区域都独立成 mesh，建筑/楼层归属由
         # RegionGeometry 的 building_id / level 透传（来自 understand）。
@@ -198,7 +224,11 @@ class MeshBuildStage:
         # 不需要按建筑分叉处理。
         regions: list[RegionGeometry] = []
         for region in understand.regions:
-            geometry = build_region_geometry(region, default_height=default_height)
+            geometry = build_region_geometry(
+                region,
+                default_height=default_height,
+                level_height=level_height,
+            )
             if geometry is not None:
                 regions.append(geometry)
 
@@ -208,6 +238,7 @@ class MeshBuildStage:
                 regions=regions,
                 level_count=_count_levels(regions),
                 building_count=_count_buildings(regions),
+                level_height=level_height,
             ),
             wall_thickness=self._wall_thickness,
             attrs={"default_room_height": default_height},

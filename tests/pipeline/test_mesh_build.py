@@ -60,8 +60,10 @@ def test_rect_room_floor_ceiling_walls():
     assert all(n == pytest.approx((0.0, -1.0, 0.0)) for n in ceiling.normals)
     assert len(ceiling.faces) == 2
 
-    # walls：4 条边各一段，edge_index 0..3
-    assert [w.edge_index for w in geom.walls] == [0, 1, 2, 3]
+    # walls：有厚度墙带（整栋内墙实体区域的轮廓边）——
+    # 外环 4 边（外扩内墙厚 0.12）+ 洞 4 边（= 房间本身），共用墙只算一次
+    assert [w.edge_index for w in geom.walls] == list(range(len(geom.walls)))
+    assert len(geom.walls) > 0
     for w in geom.walls:
         assert len(w.submeshes) == 1
         sm = w.submeshes[0]
@@ -72,8 +74,9 @@ def test_rect_room_floor_ceiling_walls():
         assert len(sm.uvs) == 4
         # 墙面法线是水平的（y 分量为 0）
         assert all(abs(n[1]) < 1e-9 for n in sm.normals)
-    # 底边墙（0->4,0）的外法线 −z
-    assert geom.walls[0].submeshes[0].normals[0] == pytest.approx((0.0, 0.0, -1.0))
+    # 墙带外环与房间轮廓对齐：墙带的边界落在「房间边 ± 内墙厚」上
+    xs = sorted({round(v[0], 6) for w in geom.walls for v in w.submeshes[0].vertices})
+    assert xs[0] == pytest.approx(-0.12) and xs[-1] == pytest.approx(4.12)
 
 
 def test_rect_room_height_default_when_missing():
@@ -104,7 +107,8 @@ def test_concave_polygon_extruded():
     assert geom.floor is not None
     assert len(geom.floor.vertices) == 6
     assert len(geom.floor.faces) == 4          # 凹多边形需要 4 个三角形
-    assert len(geom.walls) == 6                 # 每个顶点一条边
+    # 墙带轮廓：外环 6 边（L 形外扩 0.12）+ 洞 6 边（L 形本身）
+    assert len(geom.walls) == 12
     # 凹多边形的三角面积和 = 面积 12
     from xasset.tools.geometry.extrude import quad_area
     assert quad_area(

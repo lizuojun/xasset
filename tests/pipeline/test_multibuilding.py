@@ -253,7 +253,7 @@ def test_level_count_spans_highest_level():
 # ── 单建筑时行为与旧版一致 ─────────────────────────────────────────────
 
 def test_single_building_geometry_unchanged():
-    """单建筑的 mesh 几何与旧的单房行为一致（顶点/面/墙数量）。"""
+    """单建筑：floor / ceiling 不变，墙改由场景级共享墙带提供（每段仍为竖直墙面）。"""
     out = _run_mesh([_region("r1", height=2.8)])
     geom = out.scene_mesh.regions[0]
     assert geom.region_id == "r1"
@@ -261,5 +261,8 @@ def test_single_building_geometry_unchanged():
     assert geom.level == 0
     assert len(geom.floor.vertices) == 4
     assert len(geom.floor.faces) == 2
-    assert len(geom.walls) == 4
-    assert [w.edge_index for w in geom.walls] == [0, 1, 2, 3]
+    # 墙带：单房 = 外环 4 边 + 洞 4 边；引用场景级共享池（同一批对象）
+    assert len(geom.walls) == 8
+    assert len(out.scene_mesh.walls) == 8
+    assert geom.walls[0] is out.scene_mesh.walls[0]
+    assert [w.edge_index for w in geom.walls] == list(range(8))

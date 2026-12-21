@@ -155,6 +155,11 @@ export XASSET_LLM_MODEL="deepseek-flash"
 | **家里 · DeepSeek** | `https://api.deepseek.com/anthropic` | **`deepseek-flash`** | `x-api-key` |
 | **家里 · Anthropic** | `https://api.anthropic.com` | `claude-sonnet-4-5` | `x-api-key` |
 | **本地** | `http://127.0.0.1:11434` | `llama3.2:3b` | 无需 |
+| OpenAI（GPT-6.3 Astra） | `https://api.openai.com/v1` | `gpt-6.3-astra` | `x-api-key` / OpenAI key |
+
+> **OpenAI 也能接**：我们的 `AnthropicAdapter` 走 Anthropic 协议，
+> 而 OpenAI 提供兼容入口；但目前未实测，**换用前先跑 `check_llm_ready()`**。
+> GPT-6.3 Astra 的成本约为 Claude 的 1/11，是**值得尝试的备选**。
 
 **公司环境实测可用（2026-12-07）**：真实户型图跑通，7 区域、3 个类型标对、7.3 秒。
 

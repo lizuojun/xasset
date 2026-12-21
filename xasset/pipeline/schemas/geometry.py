@@ -50,6 +50,9 @@ class RegionGeometry(BaseModel):
     # 默认值 = 单层单房（已有数据的形态不破坏）。
     level: int = 0                  # 楼层序号，0 = 首层
     building_id: str = "building_0"  # 所属建筑
+    #: 本层底面的绝对高度（米）。多层时 = level × 层高；单层恒 0。
+    #: **几何顶点已经按这个高度抬过了** —— 这里记的是"这一层的基准"。
+    level_base_y: float = 0.0
     attrs: dict = Field(default_factory=dict)  # 场景特有信息
 
 
@@ -62,6 +65,8 @@ class SceneMesh(BaseModel):
     # 场景级信息（同样默认值兼容单层单房）
     level_count: int = 1            # 楼层总数
     building_count: int = 1         # 建筑数量
+    #: 层高（米）。多层时第 N 层底面高度 = N × level_height。
+    level_height: float = 2.8
 
     def regions_of_level(self, level: int) -> list[RegionGeometry]:
         """取某层的所有区域几何。"""

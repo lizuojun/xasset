@@ -55,6 +55,7 @@ from typing import Any
 
 from xasset.pipeline.schemas import (
     ContourSemantics,
+    ElevationRange,
     Polygon,
     SceneRegion,
     UnderstandOutput,
@@ -461,7 +462,14 @@ class SceneUnderstandStage:
         inp,
         image_height_px: int | None,
     ) -> list[SceneRegion]:
-        """把手的分割结果落地成米制多边形（确定性几何）。"""
+        """把手的分割结果落地成米制多边形（确定性几何）。
+
+        分组字段：图片路线没有逐区域采集 level / building_id 的可靠来源
+        （阈值分割器只知道自己切了几块，不知道"这是哪栋楼"），所以这里
+        **一律落在默认值**（level=0 / building_id="building_0"），与单层
+        单房契约一致。多建筑的图片输入由更上游的分组器（或分段调用本阶段）
+        负责，不在这里瞎猜。
+        """
         do_ortho = inp.constraints.get("input_kind", "drawing") == "drawing"
         regions: list[SceneRegion] = []
 
@@ -591,7 +599,17 @@ class SceneUnderstandStage:
     # ── 路线 0：结构化输入 ──────────────────────────────────
 
     def _from_scene_vector(self, inp) -> UnderstandOutput:
-        """从 SceneVector 解析（不走视觉）。"""
+        """从 SceneVector 解析（不走视觉）。
+
+        每个 room 支持的分组字段（都可缺省 → 单层单房默认值）：
+
+        - ``building_id``：所属建筑（缺省 ``"building_0"``）；
+        - ``level``：楼层序号（缺省 0 = 首层）。
+
+        同一份 scene_vector 里可以混入多个建筑的 rooms —— 每个房间按自己的
+        ``building_id`` / ``level`` 落成 SceneRegion，下游 geometry 按
+        building_id 分组建 mesh。
+        """
         norm = normalize_scene_vector(inp.scene_vector)
         rv = norm.scene_vector
         constraints = dict(inp.constraints or {})
@@ -606,12 +624,20 @@ class SceneUnderstandStage:
             floor = room.get("floor", [])
             if len(floor) < 3:
                 continue
+            # height 写进 elevation.high（几何阶段读的是 elevation），
+            # 不再用 SceneRegion(height=...) 这个不存在的字段传。
+            height = room.get("height") or constraints.get("room_height")
             regions.append(SceneRegion(
                 region_id=room.get("id", f"room_{idx}"),
                 region_type=room.get("type") or inp.region_type or "",
                 boundary=Polygon(points=[tuple(p) for p in floor]),
                 area=polygon_area(floor),
-                height=room.get("height") or constraints.get("room_height"),
+                elevation=ElevationRange(
+                    low=float(room.get("low", 0.0) or 0.0),
+                    high=float(height) if height is not None else None,
+                ),
+                level=_room_level(room),
+                building_id=_room_building_id(room),
                 semantics=ContourSemantics(),
             ))
 
@@ -624,6 +650,28 @@ class SceneUnderstandStage:
 
 
 # ── 辅助 ────────────────────────────────────────────────────────────────
+
+def _room_level(room: dict) -> int:
+    """取 room 的楼层序号（缺省 0 = 首层）。
+
+    容忍字符串数字（``"1"``）与 None；解析不了回落到 0，不阻断流程。
+    """
+    value = room.get("level")
+    if value is None:
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _room_building_id(room: dict) -> str:
+    """取 room 的所属建筑（缺省 ``"building_0"``，单栋默认）。"""
+    value = room.get("building_id")
+    if value is None or str(value).strip() == "":
+        return "building_0"
+    return str(value)
+
 
 def _mask_pixel_area(mask: list[list[bool]]) -> float:
     return float(sum(1 for row in mask for v in row if v))

@@ -7,16 +7,28 @@
 
 本模块**不假设**墙厚属于每个房间——墙厚只在这一步才确定（可参数化）：
 
-    get_outer_wall_contours   房间并集 → 向外偏移外墙厚度 → 整栋外墙一圈（可带孔）
-    get_inner_walls           每个房间的内隔墙轮廓（房间内轮廓 + 内墙厚度）
     compute_outer_wall        单条建筑外墙轮廓（面积最大的一块）
-    compute_room_inner_wall   单个房间的内隔墙轮廓
-    compute_wall_contours     一次返回两种表达 + 明细
+    compute_outer_walls       建筑全部外轮廓（每个连通块一条）
+    compute_room_inner_wall   单个房间的内隔墙轮廓（辅助）
+    compute_inner_wall_regions  整栋内墙实体区域（整体联通，共用墙只算一次）
+    compute_wall_contours     一次返回外墙 + 内墙区域 + 墙段（**mesh 阶段主入口**）
+
+**mesh 阶段该读什么**（推荐）：
+
+    ``WallContours.outer_wall`` / ``outer_walls`` + ``holes``
+        —— 整栋外墙（一圈闭合多边形，可带孔，例如天井）。
+    ``WallContours.inner_wall_regions``
+        —— 整栋内墙实体区域（整体联通，共用墙只算一次、厚度 = 内墙厚度）。
+    ``WallContours.segments``
+        —— 上述两者派生的「有厚度墙段」（中心线 + 厚度 + 法向）。
+
+    ``WallContours.inner_walls`` 是「每个房间各画一圈」的**辅助表达**
+    （相邻房间共用墙会叠两层 = 2×墙厚），**不建议直接用于 mesh**。
 
 两种表达（同一份几何）：
-    1. **整体联通多边形**（`outer_wall` / `WallLayout.outer_rings`）：
-       整栋房子所有房间并集后的外轮廓，房间之间的共用墙被并集消掉（只算一次）。
-    2. **有厚度的墙段集合**（`WallLayout.segments` / `WallLayout.centerlines`）：
+    1. **整体联通多边形**（`outer_walls` + `holes`、`inner_wall_regions`）：
+       整栋房子所有房间并集后的墙体区域，房间之间的共用墙被并集消掉（只算一次）。
+    2. **有厚度的墙段集合**（`WallContours.segments`）：
        每条墙段 = 一条中心线（起点、终点、法向）+ 厚度，可由轮廓派生。
 
 算法思路（纯 Python，零外部依赖）
@@ -32,6 +44,8 @@
       CW 是洞。洞用奇偶规则挂到包含它的外边界上。
 2. **偏移**（`_offset_polygons`）：把房间并集结果再按同一套「条带 + 角片」外扩
    外墙厚度，再做一次并集。这样并集后的「共用墙」只会向外扩一次，不会重复加厚。
+3. **内墙区域**（`compute_inner_wall_regions`）：并集外扩内墙厚度、再挖掉每个
+   房间内缩内墙厚度/2 的区域，得到整体联通的内墙实体。
 
 精度特性
 --------
@@ -709,6 +723,30 @@ class WallSegment:
 class WallContours:
     """一次内外墙计算的结果（整栋房子的墙体）。
 
+    **mesh 阶段读什么（推荐）**
+    ----------------------------
+    mesh 阶段请读这两个（整栋「整体联通」的表达）：
+
+    - ``outer_wall`` / ``outer_walls`` + ``holes``
+      整栋**外墙轮廓**：所有房间内轮廓并集后向外偏移外墙厚度，一圈闭合多边形
+      （可带洞，例如天井）。共用墙在并集里被消掉，只算一次。
+    - ``inner_wall_regions``
+      整栋**内隔墙实体区域**（整体联通）：
+      ``房间并集外扩 inner_wall_thickness`` 再挖掉 ``每个房间内缩
+      inner_wall_thickness/2``。相邻房间的共用墙只出现一次、厚度 =
+      ``inner_wall_thickness``；每个房间内部被挖成洞。
+      **这是给 mesh 阶段的内墙数据。**
+    - ``segments``（可选）
+      由上面两者派生的「有厚度墙段」：每条边 = 一段墙（中心线 + 厚度 + 法向），
+      与 ``outer_walls`` / ``inner_wall_regions`` 是同一份几何的另一种表达。
+
+    **不要直接用于 mesh**
+    ----------------------
+    - ``inner_walls``：**每个房间各画一圈**的辅助表达（= 单房间内轮廓外扩
+      ``inner_wall_thickness``）。相邻两房间共用墙时会**叠两层**（2×墙厚），
+      不是整栋房子的墙体；只适合调试 / 按房间看轮廓。
+    - ``holes`` 是外墙轮廓的洞（CW），要和 ``outer_walls`` 一起看（不是独立墙体）。
+
     Attributes
     ----------
     outer_wall : list[Vec2]
@@ -716,20 +754,24 @@ class WallContours:
         `outer_wall_thickness`。空输入/全退化输入时为空列表。
         有多个连通块时给面积最大的那块（要全部用 `outer_walls`）。
     outer_walls : list[list[Vec2]]
-        建筑全部外轮廓（每个连通块一条，按面积降序）。
+        建筑全部外轮廓（每个连通块一条，按面积降序，CCW）。
     holes : list[list[Vec2]]
         外墙轮廓里的孔（天井/内院），CW；没有孔时为空列表。
+        与 `outer_walls` 一起构成「外墙区域」。
     inner_wall_regions : list[list[Vec2]]
-        内隔墙「区域」：整栋房子的内墙实体（区域多边形，CCW 外边界，
-        可能带洞）。定义 = 房间并集的外扩（`inner_wall_thickness`）
-        再挖掉每个房间内缩（`inner_wall_thickness/2`）后的区域——
-        既覆盖房间之间的共用墙（只算一次、厚度 = inner_wall_thickness），
-        也覆盖墙的两侧（内墙贴哪边都留足厚度）。
+        **mesh 阶段推荐的内墙**：整栋房子的内墙实体区域（整体联通）——
+        CCW 外边界 + 若干个 CW 洞（每个房间的内缩区域）。
+        共用墙只算一次、厚度 = `inner_wall_thickness`。
+        定义 = 房间并集外扩（`inner_wall_thickness`）再挖掉每个房间
+        内缩（`inner_wall_thickness/2`）。
     inner_walls : list[list[Vec2]]
-        每个房间单独的内墙轮廓（= 房间内轮廓向外偏移 inner_wall_thickness）。
+        **辅助表达，不建议用于 mesh**：每个房间单独一圈
+        （= 房间内轮廓向外偏移 inner_wall_thickness）。
         与有效房间一一对应，退化房间跳过、不占位。
+        相邻房间共用墙会叠两层（2×墙厚）。
     segments : list[WallSegment]
-        有厚度的墙段集合：外墙轮廓每条边 + 内墙区域每条边。
+        有厚度的墙段：`outer_walls` 每条边（kind="outer"）+
+        `inner_wall_regions` 每条边（kind="inner"）。
     room_count : int
     outer_wall_thickness : float
     inner_wall_thickness : float
@@ -750,8 +792,26 @@ class WallContours:
         """外墙轮廓面积（外轮廓减洞）。"""
         return sum(polygon_area(r) for r in self.outer_walls) - sum(polygon_area(r) for r in self.holes)
 
+    def mesh_wall_polygons(self) -> list[list[Vec2]]:
+        """**mesh 阶段该用的墙体多边形**（推荐入口）。
+
+        返回整栋房子的墙体区域多边形：
+
+            outer_walls（外墙外边界，CCW） + holes（外墙的洞，CW）
+            + inner_wall_regions（内墙实体区域：CCW 外边界 + CW 洞）
+
+        其中的环按「外边界 + 洞」成对理解：外墙区域 = outer_walls 减 holes；
+        内墙区域 = inner_wall_regions 里的 CCW 外边界减 CW 洞。
+        不含 ``inner_walls``（每房间各圈、共用墙叠两层，不用于 mesh）。
+        """
+        out: list[list[Vec2]] = []
+        out.extend(self.outer_walls)
+        out.extend(self.holes)
+        out.extend(self.inner_wall_regions)
+        return out
+
     def all_polygons(self) -> list[list[Vec2]]:
-        """外墙/孔/内墙的全部闭合多边形（供可视化或 mesh 使用）。"""
+        """外墙/孔/内墙的全部闭合多边形（含辅助 inner_walls，供可视化/调试）。"""
         out = list(self.outer_walls) + list(self.holes) + list(self.inner_wall_regions) + list(self.inner_walls)
         return out
 
@@ -765,7 +825,7 @@ def _build_segments(
 ) -> list[WallSegment]:
     """从轮廓环派生「有厚度的墙段」（每条边一段，中心线在轮廓线上）。
 
-    外墙段来自 `outer_walls`（整栋外墙轮廓），内墙段来自「整体联通」的
+    外墙段来自 `outer_walls`（整栋外墙轮廓），内墙段来自**整栋联通**的
     `inner_regions`（内墙区域）的每条边——每段墙的中心线就是轮廓边，
     厚度 = 给定墙厚，法向指向区域外侧；`inner_walls`（每房间单圈）不产出
     墙段，避免与 `inner_regions` 重复表达同一面墙。
@@ -924,6 +984,10 @@ def compute_inner_wall_regions(
 ) -> list[list[tuple[float, float]]]:
     """计算整栋房子的**内隔墙区域**（整体联通，共用墙只算一次）。
 
+    **这是 mesh 阶段的内墙数据（推荐）**：整栋房子的内墙实体 = 一圈整体
+    联通的区域（房间之间的共用墙只出现一次、厚度 = wall_thickness），
+    不是每个房间各算各的。
+
     定义：``(房间并集向外偏移 wall_thickness) − (每个房间各自向内收缩
     wall_thickness/2)``。这样：
       - 相邻两房间的共用墙只出现一次、厚度 = ``wall_thickness``；
@@ -1050,7 +1114,11 @@ def compute_inner_walls(
     room_polygons: list[list[tuple[float, float]]],
     wall_thickness: float = 0.12,
 ) -> list[list[tuple[float, float]]]:
-    """批量计算每个房间的内隔墙轮廓（逐个房间，互不影响）。
+    """批量计算**每个房间各一圈**的内隔墙轮廓（辅助表达，**不建议直接用于 mesh**）。
+
+    每个房间单独内轮廓外扩 wall_thickness，互不影响。相邻两房间共用墙时
+    会**叠两层**（2×墙厚）——这是「每个房间自己的墙」的表达；整栋房子
+    的墙体请用 `compute_inner_wall_regions`（整栋联通，共用墙只算一次）。
 
     返回顺序与有效房间一一对应（退化房间跳过、不占位）。
     """
@@ -1068,7 +1136,13 @@ def compute_wall_contours(
     inner_wall_thickness: float = 0.12,
     outer_wall_thickness: float = 0.24,
 ) -> WallContours:
-    """一次计算「整栋房子的墙体」：整体联通外墙 + 内隔墙 + 带厚度的墙段。
+    """一次计算「整栋房子的墙体」：整体联通外墙 + 内墙区域 + 带厚度的墙段。
+
+    **mesh 阶段请读**：``outer_wall`` / ``outer_walls`` + ``holes``（整栋外墙，
+    一圈、可带孔）和 ``inner_wall_regions``（整栋内墙实体区域，整体联通、
+    共用墙只算一次）；需要墙段时读 ``segments``。
+    ``inner_walls`` 是「每个房间各圈」的辅助表达（共用墙叠两层），
+    **不建议直接用于 mesh**。
 
     Parameters
     ----------
@@ -1082,9 +1156,9 @@ def compute_wall_contours(
         outer_wall      整栋外墙轮廓（房间并集后整体外扩，单一闭合多边形）
         outer_walls     全部连通块的外轮廓
         holes           外墙里的孔（CW）
-        inner_wall_regions  整栋内墙实体区域（整体联通，共用墙只算一次）
-        inner_walls     每个房间单独的内墙轮廓
-        segments        有厚度的墙段（中心线 + 厚度 + 法向）
+        inner_wall_regions  整栋内墙实体区域（整体联通，**mesh 用这个**）
+        inner_walls     每个房间单独的内墙轮廓（辅助表达，共用墙叠两层）
+        segments        有厚度的墙段（中心线 + 厚度 + 法向，由上面两者派生）
     """
     rooms = _valid_rings(room_polygons)
     all_rings = _offset_rings_absolute(rooms, outer_wall_thickness, keep="all")

@@ -160,6 +160,17 @@ def _is_ccw(ring):
     return s > 0
 
 
+def _signed_area(ring):
+    """有符号面积：CCW 为正、CW 为负（洞用）。"""
+    n = len(ring)
+    s = 0.0
+    for i in range(n):
+        x1, z1 = ring[i]
+        x2, z2 = ring[(i + 1) % n]
+        s += x1 * z2 - x2 * z1
+    return s / 2.0
+
+
 # ── 3. L 形（凹角）─────────────────────────────────────────────────────
 
 def test_l_shape_outer_wall_has_concave_corner():
@@ -281,6 +292,7 @@ def test_wall_contours_has_both_representations():
     # 1) 整体联通多边形
     assert wc.outer_wall and is_valid_wall_ring(wc.outer_wall)
     assert wc.outer_walls
+    assert wc.inner_wall_regions  # mesh 用的内墙区域
     # 2) 有厚度的墙段
     assert len(wc.segments) >= 4
     for s in wc.segments:
@@ -288,6 +300,55 @@ def test_wall_contours_has_both_representations():
         assert s.thickness > 0
         assert s.length > 0
         assert len(s.quad()) == 4
+
+
+def test_mesh_reads_inner_wall_regions_not_per_room_inner_walls():
+    """**mesh 阶段读 inner_wall_regions（整栋联通），不是 inner_walls（每房间各圈）。**
+
+    两相邻房间共用一条墙：
+      - inner_wall_regions：共用墙只算一次（厚度 = 0.12），两个房间各留一个洞；
+      - inner_walls（辅助）：每个房间各一圈，共用墙叠两层（2 × 0.12 = 0.24）。
+    两者面积不同，说明「mesh 该读哪个」这一点被明确区分。
+    """
+    a = [(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)]
+    b = [(3.0, 0.0), (6.0, 0.0), (6.0, 3.0), (3.0, 3.0)]
+    wc = compute_wall_contours([a, b])
+
+    # 推荐给 mesh 的内墙区域：一个整体联通区域（外环 + 2 个房间洞）
+    regions = wc.inner_wall_regions
+    assert len(regions) == 3
+    outers = [r for r in regions if _is_ccw(r)]
+    holes = [r for r in regions if not _is_ccw(r)]
+    assert len(outers) == 1 and len(holes) == 2
+    # 共用墙厚度 = 0.12：两洞之间在 x=3 处只隔 0.12（2.94 → 3.06）
+    xs = sorted({round(p[0], 4) for h in holes for p in h})
+    assert 2.94 in xs and 3.06 in xs
+    assert 3.06 - 2.94 == pytest.approx(0.12, abs=1e-6)
+
+    # 辅助的每房间各圈：共用墙叠两层，面积远大于内墙区域
+    per_room = wc.inner_walls
+    assert len(per_room) == 2
+    # 内墙区域的「净面积」= 外环 − 洞（洞是 CW，有符号面积为负）
+    region_area = sum(_signed_area(r) for r in regions)
+    per_room_area = sum(polygon_area(r) for r in per_room)
+    # 内墙区域净面积应显著小于每房间各圈的总面积（后者多出共用墙那一层 + 外扩重叠）
+    assert region_area < per_room_area
+    assert per_room_area != pytest.approx(region_area, rel=1e-6)
+
+
+def test_mesh_wall_polygons_contains_regions_and_not_inner_walls():
+    """mesh_wall_polygons() 返回外墙 + 孔 + 内墙区域（不含辅助 inner_walls）。"""
+    a = [(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0)]
+    b = [(3.0, 0.0), (6.0, 0.0), (6.0, 3.0), (3.0, 3.0)]
+    wc = compute_wall_contours([a, b])
+    polys = wc.mesh_wall_polygons()
+    # 外墙 1 + 孔 0 + 内墙区域 3
+    assert len(polys) == 1 + len(wc.holes) + len(wc.inner_wall_regions)
+    # 不含每房间各圈的 inner_walls
+    assert len(polys) != len(wc.all_polygons())
+    # 每个都是合法闭合环
+    for r in polys:
+        assert is_valid_wall_ring(r)
 
 
 def test_wall_segments_derived_from_contours():

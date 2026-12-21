@@ -18,6 +18,19 @@
 取 `region.elevation`（low/high）。understand 的 SceneRegion 目前没有显式
 高度字段，high 可能为 None —— 此时「无明确上界」按 house 的默认层高兜底
 （见 DEFAULT_ROOM_HEIGHT）。不同场景的 elevation 语义见 schemas/understand.py。
+
+分组（同层多房 / 多建筑）
+--------------------------
+understand 的 SceneRegion 带 `level`（楼层，0=首层）与 `building_id`
+（所属建筑）两个分组字段，这里**原样透传**到 RegionGeometry：
+
+- 每栋建筑的房间各自成一段几何（`RegionGeometry.building_id` 区分）；
+- SceneMesh 的 `building_count` / `level_count` 按实际产出的几何统计：
+  建筑数 = 不同 building_id 的个数，楼层数 = 不同 level 的个数（上限 +
+  起点：从 0 号楼层数到最高楼层，首层缺失也计 1 层）；
+- 没有任何几何产出时两个计数都按 1（契约默认值，兼容单层单房）。
+
+区域顺序保持不变（与 understand 的 regions 同序），重排/摆放属于下游。
 """
 from __future__ import annotations
 
@@ -40,6 +53,26 @@ from xasset.tools.geometry.extrude import extrude_flat, extrude_wall
 #: 真实户型统计里层高常见 2.4~2.8m；也可在 data/house/scene.json 里
 #: 配置 `default_room_height` 覆盖。
 DEFAULT_ROOM_HEIGHT = 2.8
+
+
+def _count_levels(regions: list[RegionGeometry]) -> int:
+    """统计楼层总数：从 0 号楼层数到最高楼层（首层缺失也计 1 层）。
+
+    只为「多建筑同层」时各楼层的房间都在，`level_count` = 不同 level 数；
+    将来多层场景里 level 不连续（例如只有 2 层）也能给出「到顶层为止的
+    层数」。没有任何几何时返回 1（契约默认值）。
+    """
+    if not regions:
+        return 1
+    levels = {int(r.level) for r in regions}
+    return max(1, max(levels) + 1)
+
+
+def _count_buildings(regions: list[RegionGeometry]) -> int:
+    """统计建筑数量：不同 building_id 的个数（没有几何时返回 1）。"""
+    if not regions:
+        return 1
+    return max(1, len({r.building_id for r in regions}))
 
 
 def _load_default_room_height(scene_type: str) -> float:
@@ -94,6 +127,8 @@ def build_region_geometry(
 
     高度：elevation.high 为 None 时用 default_height 兜底；
     elevation.high <= elevation.low（高度为零的退化体）时只出 floor，不出墙/顶。
+    分组：`region.level` / `region.building_id` 原样透传到 RegionGeometry
+    （缺省即单层单房：0 / "building_0"）。
     """
     points = list(region.boundary.points or [])
     if len(points) < 3:
@@ -111,7 +146,12 @@ def build_region_geometry(
     if floor is None:
         return None
 
-    geometry = RegionGeometry(region_id=region.region_id, floor=floor)
+    geometry = RegionGeometry(
+        region_id=region.region_id,
+        floor=floor,
+        level=int(region.level),
+        building_id=str(region.building_id),
+    )
 
     # 高度退化（零层高）：只有地板，不是错误
     if y_high <= y_low:
@@ -152,6 +192,10 @@ class MeshBuildStage:
         understand = inputs.understand
         default_height = _load_default_room_height(understand.scene_type)
 
+        # 同层多个房子：每个区域都独立成 mesh，建筑/楼层归属由
+        # RegionGeometry 的 building_id / level 透传（来自 understand）。
+        # 区域互不依赖（不合并、不裁剪），所以多建筑只是「多了几组区域」，
+        # 不需要按建筑分叉处理。
         regions: list[RegionGeometry] = []
         for region in understand.regions:
             geometry = build_region_geometry(region, default_height=default_height)
@@ -160,7 +204,11 @@ class MeshBuildStage:
 
         return GeometryOutput(
             scene_type=understand.scene_type,
-            scene_mesh=SceneMesh(regions=regions),
+            scene_mesh=SceneMesh(
+                regions=regions,
+                level_count=_count_levels(regions),
+                building_count=_count_buildings(regions),
+            ),
             wall_thickness=self._wall_thickness,
             attrs={"default_room_height": default_height},
         )

@@ -139,6 +139,11 @@ class SceneUnderstandStage:
     #: 技法迭代上限。1 = 单次求解（当前），2+ = 真正迭代
     max_iterations: int = 1
 
+    #: elevation.high 是否是**绝对高度**（而不是相对 low 的高度）。
+    #: house：层高 2.8 = low(0) 以上的高度；mountain 的 elevation 语义是
+    #: **海拔跨度**（可直接写绝对海拔），由子类覆盖。
+    elevation_high_is_absolute: bool = False
+
     def __init__(
         self,
         *,
@@ -624,18 +629,24 @@ class SceneUnderstandStage:
             floor = room.get("floor", [])
             if len(floor) < 3:
                 continue
+            low = float(room.get("low", 0.0) or 0.0)
             # height 写进 elevation.high（几何阶段读的是 elevation），
             # 不再用 SceneRegion(height=...) 这个不存在的字段传。
             height = room.get("height") or constraints.get("room_height")
+            if self.elevation_high_is_absolute:
+                # 绝对高度语义（mountain 海拔）：换算绝对上界
+                high = _absolute_high(room, low, height)
+            elif height is None:
+                high = float(room["high"]) if room.get("high") is not None else None
+            else:
+                # 相对高度语义（house 层高）：height 是 low 以上的高度。
+                high = low + float(height)
             regions.append(SceneRegion(
                 region_id=room.get("id", f"room_{idx}"),
                 region_type=room.get("type") or inp.region_type or "",
                 boundary=Polygon(points=[tuple(p) for p in floor]),
                 area=polygon_area(floor),
-                elevation=ElevationRange(
-                    low=float(room.get("low", 0.0) or 0.0),
-                    high=float(height) if height is not None else None,
-                ),
+                elevation=ElevationRange(low=low, high=high),
                 level=_room_level(room),
                 building_id=_room_building_id(room),
                 semantics=ContourSemantics(),
@@ -650,6 +661,19 @@ class SceneUnderstandStage:
 
 
 # ── 辅助 ────────────────────────────────────────────────────────────────
+
+def _absolute_high(room: dict, low: float, height) -> float | None:
+    """绝对高度语义（mountain 海拔）下的 elevation.high：
+
+    - 显式 ``high`` 优先（绝对海拔）；
+    - 其次 ``height``（同字段名，但 mountain 下语义是绝对海拔）；
+    - 都没有 → None（交由子类按 scene.json 的兜底高差补）。
+    """
+    if room.get("high") is not None:
+        return float(room["high"])
+    if height is not None:
+        return float(height)
+    return None
 
 def _room_level(room: dict) -> int:
     """取 room 的楼层序号（缺省 0 = 首层）。

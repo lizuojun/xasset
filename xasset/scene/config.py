@@ -47,6 +47,16 @@ class SceneConfig:
     fallback_typical_area_m2: tuple[float, float] = (8.0, 25.0)
     rules_file: str | None = None
     data_dir: Path | None = None
+    #: 「贴地」区域类型：只有地面、不参成立体体块（如 urban 的 road/plaza）。
+    #: 语义来自 scene.json 的 ``ground_region_types``；house 不区分（为空）。
+    #: 这是场景知识的外置——geometry 阶段据此决定该区域是否拉高度。
+    ground_region_types: frozenset[str] = field(default_factory=frozenset)
+    #: 「多体块」区域类型：一个区域的轮廓由多个分离的环组成（如 rural 的
+    #: village_block / orchard）。语义来自 scene.json 的 ``external_groups``：
+    #: understand 的 scene_vector 路线可对这类区域接受 ``rings``（或 ``bodies``）
+    #: 列表，几何仍落在同一个 SceneRegion.boundary 与同一个 area 上。
+    #: 未配置的场景（house 等）为空，行为不变。
+    external_groups: frozenset[str] = field(default_factory=frozenset)
 
     # ── 区域类型查询 ────────────────────────────────────────
 
@@ -58,6 +68,22 @@ class SceneConfig:
 
     def region_type_names(self) -> list[str]:
         return list(self.region_types)
+
+    def is_ground_region_type(self, region_type: str) -> bool:
+        """该区域类型是否「只有地面、不拉高度」（如 urban 的 road/plaza）。
+
+        未配置 ``ground_region_types`` 的场景（house）恒 False——
+        保持 house 的「每个区域都是一个有高度的体块」语义不变。
+        """
+        return region_type in self.ground_region_types
+
+    def is_external_group(self, region_type: str) -> bool:
+        """该区域类型是否支持「多体块」轮廓（rings / bodies）。
+
+        未配置 ``external_groups`` 的场景（house）恒 False——
+        house 的房间永远是单环，行为不变。
+        """
+        return region_type in self.external_groups
 
     def display_name_of(self, region_type: str) -> str:
         spec = self.region_types.get(region_type)
@@ -128,6 +154,13 @@ def _load_scene_config(scene: str, data_root_str: str) -> SceneConfig:
 
     fb = raw.get("fallback_typical_area_m2") or [8.0, 25.0]
 
+    ground_types = frozenset(
+        str(name) for name in (raw.get("ground_region_types") or [])
+    )
+    external_groups = frozenset(
+        str(name) for name in (raw.get("external_groups") or [])
+    )
+
     return SceneConfig(
         scene=raw.get("scene", scene),
         display_name=raw.get("display_name", ""),
@@ -136,6 +169,8 @@ def _load_scene_config(scene: str, data_root_str: str) -> SceneConfig:
         fallback_typical_area_m2=(float(fb[0]), float(fb[1])),
         rules_file=raw.get("rules_file"),
         data_dir=root / scene,
+        ground_region_types=ground_types,
+        external_groups=external_groups,
     )
 
 

@@ -45,6 +45,17 @@
   "_fallback_comment": "未知 region_type 的兜底面积区间（urban 普遍比室内大）",
   "fallback_typical_area_m2": [100.0, 3000.0],
 
+  "_ground_comment": "贴地区域类型：只有地面、不拉高度（elevation.high 缺省时按 low/0 处理，geometry 不产出墙体/顶面）。其余类型（如 building_footprint）是立体体块，缺省高度用下面的 default_room_height",
+  "ground_region_types": [
+    "road",
+    "plaza",
+    "green_space",
+    "parking",
+    "courtyard",
+    "water_feature",
+    "playground"
+  ],
+
   "_height_comment": "geometry 阶段把轮廓拉成 3D 时的兜底高度（米）。urban 的建筑基底用这个；地面类区域 elevation 通常为 0",
   "default_room_height": 15.0,
 

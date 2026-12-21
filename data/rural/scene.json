@@ -48,5 +48,13 @@
   "_height_comment": "geometry 阶段兜底高度（米）。rural 的地形起伏是 elev.low/high 语义（数十厘米-数米），这里是建物高度",
   "default_room_height": 4.0,
 
+  "_external_groups_comment": "支持「多体块」轮廓的区域类型：一个 region 可以覆盖多个分离地块（如村舍街区含多间房、果园含多片林地）。scene_vector 里用 rings/bodies 表达；几何仍是一个 SceneRegion（boundary=各组外轮廓最小环，attrs.rings=全部环）",
+  "external_groups": ["village_block", "orchard"],
+
+  "_ground_comment": "「贴地」区域类型：只有地面、不拉高度（地块 / 道路 / 水面）。farmhouse / barn / village_block 是立体体块（有建筑高度）",
+  "ground_region_types": [
+    "farmland", "orchard", "threshing_ground", "pond", "country_road"
+  ],
+
   "rules_file": "rules.json"
 }

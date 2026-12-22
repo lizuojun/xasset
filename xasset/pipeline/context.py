@@ -6,13 +6,13 @@ from typing import Any
 
 @dataclass
 class PipelineInput:
-    input_type: str               # "text" | "image" | "concept_art"
-    scene_type: str               # "house" | "urban" | "wild"
+    input_type: str               # "text" | "image" | "concept_art" | "vector"
+    scene_type: str = "auto"      # "house" | "urban" | "rural" | "mountain" | "ocean" | "desert" | "auto"
     text_description: str | None = None
     image_url: str | None = None
     style: str | None = None
     constraints: dict = field(default_factory=dict)
-    scene_vector: dict | None = None   # SceneVector JSON（单区域，来自矢量输入）
+    scene_vector: dict | None = None   # SceneVector JSON（来自矢量输入）
     region_type: str | None = None     # 覆盖 scene_vector 内的 type 字段
 
 
@@ -45,3 +45,4 @@ class PipelineContext:
     stage_outputs: dict[str, Any] = field(default_factory=dict)
     status: str = "running"       # "running" | "done" | "failed"
     error: str | None = None
+    classification: Any = None    # 自动场景分类结论（SceneClassification，若经 run_auto）

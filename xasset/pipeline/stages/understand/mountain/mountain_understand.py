@@ -48,6 +48,7 @@ import json
 from pathlib import Path
 
 from xasset.pipeline.schemas import UnderstandOutput
+from xasset.pipeline.stages.understand.interfaces import StubSegmenter
 from xasset.pipeline.stages.understand.scene_understand import SceneUnderstandStage
 from xasset.scene.config import load_scene_config
 
@@ -87,6 +88,14 @@ class MountainUnderstandStage(SceneUnderstandStage):
 
     #: mountain 的 elevation 语义是**海拔跨度**（绝对高度），不是相对层高。
     elevation_high_is_absolute = True
+
+    def __init__(self, *, segmenter=None, **kwargs) -> None:
+        # 修正 C6：mountain 不能继承 house 的黑白线条户型图阈值分割器，
+        # 默认用 StubSegmenter（显式注入真实分割器时照常生效）。
+        if segmenter is None:
+            kwargs.pop("use_threshold_segmenter", None)
+            segmenter = StubSegmenter()
+        super().__init__(segmenter=segmenter, **kwargs)
 
     # ── 路线 0：结构化输入 ──────────────────────────────────
 

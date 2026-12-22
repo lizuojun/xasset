@@ -1,8 +1,8 @@
 # understand 阶段整体规划与方案纠正
 
 > 定位：**understand 阶段的目标、典型输入方案、不合理项纠正与可执行任务划分**。
-> 更新：2026-12-21
-> 关联：`understand-vision-route.md`、`understand-acceptance.md`、`docs/workflow.md`
+> 更新：2026-12-22
+> 关联：`understand-vision-route.md`、`understand-acceptance.md`、`docs/workflow.md`、`docs/task-progress.md`
 
 ---
 
@@ -85,19 +85,35 @@
 
 ---
 
-## 5. 按新范式排定的下一步任务（先调研/定标准，再分发）
+## 5. Wave 1 任务排期（对齐 `task-progress.md` 与 M1–M4 门禁）
 
-按投入产出比与依赖顺序，**先将已有能力从 L1 做到 L2，再逐类补齐真实可用的输入路径**：
+| 批次 | 任务 | 层级 | 分发前主线门禁（M1/M2） | 退出门禁（M4 量化标准） |
+|---|---|---|---|---|
+| **W1.1** | 修 C6（`mountain`/`desert` 改 `StubSegmenter`）+ 删 `data/wild/` + 串联 `classify_scene` 入口 | **L0 主线** | 涉及共享入口与小缺陷，主线直接完成 | `mountain`/`desert` 均用 `StubSegmenter`；无 `data/wild/` 残留；分类→分发端到端跑通 |
+| **W1.2A** | **Set-of-Mark（SoM）编号叠加图 + VLM 语义标注**（修 C3） | **L1B 执行** | 契约、隔离文件与标准见 §5.1 | `sample_floorplan.jpg` 连续 3 次 `region_type` 准确率均 ≥ 85%（≥ 6/7 对，0 严重错标）；离线单测全绿 |
+| **W1.2B** | **三级尺度来源 + `scale_confidence` 标记**（修 C5） | **L1B 执行** | 契约、隔离文件与标准见 §5.2（与 W1.2A 文件零重叠，可并行） | 显式总面积/比例尺误差 ≤ 1%；参照物（门宽）误差 ≤ 10%；无依据必标 `scale_confidence="estimated"` |
+| **W1.3A** | **独立真值基线**（CubiCasa5K 免申请 SVG 样本） | **L1A→L1B** | 先只读调研下载方式与 SVG 结构 → 定转换契约 | ≥ 3 张真实户型图独立真值 IoU 实测出数 |
+| **W1.3B** | **用户几何调整扩展**（删/合并/改尺度 + 硬约束重检） | **L1B 执行** | 主线定 `StructuredCorrection` 操作集契约 | 3 项调整实测生效且调整后 100% 过硬约束 |
+| **W1.4A** | **纯文字描述 → 拓扑 → 2D 布局生成** | **L1B 执行** | 主线定气泡图/拓扑 schema 与约束 | 10 用例 100% 合法、邻接 ≥ 85%、面积误差 ≤ 15% |
+| **W1.4B** | **只读调研：彩图/草图/航拍 OpenCV & SAM 适配** | **L1A 只读** | 严禁写正式业务代码，只出《可行性与实测报告》 | 给出本机（8GB 显存）实测耗时、精度与选型建议 |
+| **W1.5** | 落地彩图/草图/航拍视觉适配 + 透视实拍拓扑重建 | **L1B 执行** | 依据 W1.4B 调研结论过 M1/M2 后分发 | 覆盖主要典型输入，不支持形态 100% 显式拒绝 |
 
-| 顺位 | 任务 | 类型 | 主线先做什么（分发前门禁） | 可否分发 Subagent |
-|------|------|------|--------------------------|------------------|
-| **T1** | **Set-of-Mark（SoM）编号叠加图 + VLM 语义标注** | 质量修复（修 C3） | 主线定好叠加图样式与 VLM JSON 契约、定验收标准（样本图 7/7 标注 ≥ 85% 且稳定，不退回九宫格） | ✅ 可分发（隔离在 `understand/` + `viz/`） |
-| **T2** | **修 `mountain`/`desert` 错误继承阈值分割器（修 C6）** | 缺陷修复 | 主线直接改或小单修，加回归测试锁死 | ✅ 主线小改即可 |
-| **T3** | **引入独立真值（CubiCasa5K 样本）建立真实 IoU 基线（修 C4）** | 数据与验收 | 主线先调研 CubiCasa5K 免申请下载方式与 SVG 格式，写转换契约 | ✅ 调研后分发转换脚本 |
-| **T4** | **三级尺度来源（用户尺寸 / 图纸标注参照物 / fallback 标记）（修 C5）** | 质量修复 | 主线定 `scale_confidence` 约定与 `constraints` 传参契约 | ✅ 契约确认后分发 |
-| **T5** | **文字描述 → 拓扑 → 2D 布局生成（覆盖文字输入）** | 新输入路线 | 主线定拓扑图 schema、验收标准（合法率 100%、邻接满足率 ≥ 85%、面积误差 ≤ 15%） | ✅ 方案已调研，定契约后可分发 |
-| **T6** | **彩色图纸 & 手绘草图视觉预处理方案调研** | **只读调研** | 先做 OpenCV / SAM 在本机（8GB 显存）的可行性与实测对比报告，**未确认前不写正式代码** | 🔍 仅派只读调研 Subagent |
-| **T7** | **用户调整扩展（改尺寸/删除/合并区域）** | 能力补齐 | 主线定 `StructuredCorrection` 操作集契约与几何后校验标准 | ✅ 契约确认后分发 |
-| **T8** | **透视实拍图 & 航拍图路线设计** | **只读调研** | 调研单目布局估计 / Grounded-SAM 适配成本与预期质量 | 🔍 仅派只读调研 Subagent |
+### 5.1 W1.2A 契约与隔离边界（Set-of-Mark 语义标注 — M2 就绪）
+- **核心思路（不确定/确定切分）**：
+  - *确定部分*：将分割出的每个 `RegionMask` 按 `region_0..N` 用醒目编号与半透明色块渲染到原图副本（纯 Pillow，零重依赖），保存临时 PNG 或 bytes；
+  - *不确定部分*：将该编号叠加图发给 VLM，要求按编号直接返回 `{ "labels": { "region_0": { "region_type": "...", "raw_text": "...", "confidence": 0.9 } } }`（同时鼓励 VLM 读取图上原有文字标签如 `"Eat-in Kitchen"` / `"1/2 Bath"` 映射到词表）。
+- **新增独立模块（文件零重叠）**：
+  - `xasset/pipeline/stages/understand/som_labeler.py`（提供 `render_som_image(image_path, masks) -> Path/bytes` 与 `SomRegionLabeler.label(image, masks, *, scene_type) -> dict[str, str]`）
+  - `tests/pipeline/test_som_labeler.py`（离线单测：渲染图尺寸/颜色/编号、JSON 解析、词表映射、未知词拒绝、LLM 不可用降级）
+- **禁止触碰**：`scene_understand.py`（由 L0 主线在 M4 验收通过后接入替换 `_assign_types`）、`schemas/`、`registry.py`、`walls.py`、`scale_resolver.py`。
+- **量化验收（M4）**：在 `sample_floorplan.jpg` 上用真实 LLM 连续跑 3 次，7 个房间（Living/Dining、Entrance、Kitchen、Family、Laundry、Bath、Pantry）类型匹配准确率每次 ≥ 85%（或对词表外如 Pantry/Laundry 保留精确 `raw_text` 且不误标成卧室/客厅）。
 
-> **执行纪律**：T1~T8 任何一项进入实现前，必须先确认本表中对应的**契约、边界与量化验收标准**，再决定主线实施或分发 Subagent。
+### 5.2 W1.2B 契约与隔离边界（三级尺度来源 — M2 就绪）
+- **核心思路（确定部分与不确定部分分离）**：
+  - **Level 1（`source="user"`, `confidence="exact"`）**：优先读取 `constraints` 中的显式尺寸：`total_area_m2`（总面积反推 `ppm = sqrt(sum(mask_px) / total_area_m2)`）、`pixels_per_meter`（直接给定）、或 `known_span_m`（指定某边/全图宽度）。
+  - **Level 2（`source="reference"`, `confidence="high"`）**：若提供参照物（如标准门宽 `door_width_px` 对应 0.9m，或 VLM/OCR 提取的标注尺寸列表），用 `infer_scale_from_reference` 计算。
+  - **Level 3（`source="fallback"`, `confidence="estimated"`）**：兜底沿用 `scene_config.largest_region_area()` 反推，但**强制标记 `confidence="estimated"`**，供硬约束与下游识别。
+- **新增独立模块（文件零重叠）**：
+  - `xasset/pipeline/stages/understand/scale_resolver.py`（提供 `ResolvedScale(scale: ScaleInfo, source: str, confidence: str, detail: str)` 与 `resolve_scene_scale(masks, scene_config, *, constraints=None, references=None) -> ResolvedScale | None`）
+  - `tests/pipeline/test_scale_resolver.py`（覆盖三级优先级、非法/负值输入防护、精度误差验证 ≤ 1%、单/多区域一致性）
+- **禁止触碰**：`scene_understand.py`（由 L0 主线在 M4 验收通过后接入）、`schemas/`、`registry.py`、`walls.py`、`som_labeler.py`。

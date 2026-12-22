@@ -1,8 +1,8 @@
-# 任务进度总览
+# 任务进度与全量推进路线
 
-> 定位：**真实进度快照**。随时查看"现在做到哪了（L0/L1/L2）、纠正了什么、下一步做什么"。
-> 更新：**2026-12-21**
-> 范式与协作规范见 [`docs/workflow.md`](workflow.md)；架构见 [`docs/architecture.md`](architecture.md)。
+> 定位：**真实进度快照 + 6×6 缺口全景 + T 型四波次路线（Wave 1–4）**。
+> 更新：**2026-12-22**
+> 门禁与各级分发规范见 [`docs/workflow.md`](workflow.md)；架构与确定/不确定切分见 [`docs/architecture.md`](architecture.md)。
 
 ---
 
@@ -10,98 +10,98 @@
 
 | 指标 | 当前数值 | 说明 |
 |------|---------|------|
-| 单元测试 | **599 passed, 1 skipped** | 全绿，不依赖真实网络/外部大数据集 |
-| 代码规模（`xasset/`） | **12,935 行** | 纯 Python 内核 |
-| 场景配置（`data/<scene>/scene.json`） | **6/6 已建** | house / urban / rural / mountain / ocean / desert（室外 5 类面积先验为经验初值） |
-| 真实 LLM 接入 | ✅ **已跑通** | 公司代理 `127.0.0.1:15721`（`ANTHROPIC_AUTH_TOKEN`）看图+复核+分类+纠错均实测可用 |
+| 单元测试 | **608 passed, 1 skipped** | 全绿，不依赖真实网络/外部大数据集 |
+| 代码规模（`xasset/`） | **13,010 行** | 纯 Python 内核 |
+| 场景配置（`data/<scene>/scene.json`） | **6/6 已建** | house / urban / rural / mountain / ocean / desert（室外 5 类先验为经验初值） |
+| 真实 LLM 接入 | ✅ **已跑通** | 公司代理 `127.0.0.1:15721`（`ANTHROPIC_AUTH_TOKEN`）看图+复核+分类+纠错实测可用 |
 | 外部公开数据集 | **0 个已下载** | 仅自有 99 套室内户型 + 1 张公开测试图 |
-| `understand` 验收（L2 达标项） | **2/10 达标** | 边界诚实 ✅、确定性 ✅；其余 8 项部分完成或待测（见 `stages/understand-acceptance.md`） |
+| `understand` L2 达标项 | **2/10 达标** | 边界诚实 ✅、确定性 ✅；其余 8 项部分完成或待测（见 `stages/understand-acceptance.md`） |
 
-> **成熟度图例**（定义见 `docs/workflow.md` §3）：
-> **L0** 占位空壳 · **L1** 骨架/合成数据/极窄单点跑通 · **L2** 多样本真实输入 + 量化指标达标
-
----
-
-## 1. 六层 Stage × 六类场景 真实进度矩阵
-
-### 1.1 Stage 总体状态
-
-| 层 | Stage | 成熟度 | 真实能力 | 关键缺口 |
-|----|-------|--------|---------|---------|
-| 轮廓 | **`understand`** | **🟡 L1→L2** | 场景分类器 ✅；house 线条图（7 区域+大脑+复核+真实 ppm）✅；能力声明硬校验 ✅；用户改类型（3 入口+LLM 解析）✅；6 场景 `scene_vector` ✅ | 语义标注波动大（1/7~3/7，待改 SoM）；无独立真值 IoU；彩图/草图/实拍/文字未打通；尺度靠猜；`mountain`/`desert` 错配了阈值分割器 |
-| 轮廓 | **`geometry`** | **🟡 L1** | house：单层单房 ✅、同层多房 ✅、多层多房 ✅、整体墙带算法 `walls.py` ✅、共享墙池 + 上下层楼板共享 ✅；室外 5 场景 `scene_vector` 体块/平面拉伸 ✅ | house 尚未用真实 3D 数据集/OBJ 导出做目视与误差验收；自然场景（mountain/desert）仅水平平板，无起伏地形网格；无门窗开洞 |
-| 主体 | **`layout`** | **⬜ L0** | 契约已定；方向已定（LLM 给意图 + 算法算位置）；3 条软规则实现 + 12 条占位 | Stage 为空壳 |
-| 主体 | **`surface`** | **⬜ L0** | 契约已定 | Stage 为空壳 |
-| 细节 | **`accessory`** | **⬜ L0** | 契约已定 | Stage 为空壳 |
-| 细节 | **`stylize`** | **⬜ L0** | 契约已定 | Stage 为空壳 |
-
-### 1.2 `understand` × `geometry` 分场景矩阵
-
-| 场景 | `scene.json` | `understand` | `geometry` | 真实数据验证 | 备注 |
-|------|-------------|-------------|-----------|-------------|------|
-| **house** | ✅（99 套统计） | 🟡 L1+（线条图+LLM+改类型） | 🟡 L1+（单/多房/多层/共享墙&楼板） | 1 张公开户型图 + 99 套矢量 | 唯一有真实图片验证的场景 |
-| **urban** | ✅（初值） | 🟡 L1（仅 `scene_vector`，`StubSegmenter`） | 🟡 L1（贴地/立体体块） | ❌ 无 | 0 视觉输入 |
-| **rural** | ✅（初值） | 🟡 L1（仅 `scene_vector`，`StubSegmenter`） | 🟡 L1（贴地/立体/多环体块） | ❌ 无 | 0 视觉输入 |
-| **mountain** | ✅（初值） | 🟡 L1（仅 `scene_vector`，**误继阈值分割器待修**） | 🟡 L1（水平海拔面，无坡面） | ❌ 无 | 旧 `data/wild/` 目录冗余待清理 |
-| **ocean** | ✅（初值） | 🟡 L1（仅 `scene_vector`，`StubSegmenter`） | 🟡 L1（负水深海底+水面+界壁） | ❌ 无 | 0 视觉输入 |
-| **desert** | ✅（初值） | 🟡 L1（仅 `scene_vector`，**误继阈值分割器待修**） | 🟡 L1（水平沙面，无沙丘曲面） | ❌ 无 | 0 视觉输入 |
+> **成熟度图例**（[workflow.md §3](workflow.md)）：
+> **L0** 占位空壳 · **L1** 仅 `scene_vector` / 合成数据跑通 · **L1+** 有单点真实数据但关键质量未达标 · **L2** 多样本真实输入 + 量化指标达标
 
 ---
 
-## 2. 底座与支撑能力状态
+## 1. 全场景 × 全 Stage 成熟度与核心缺口矩阵（6 × 6）
 
-| 模块 | 位置 | 状态 | 说明 |
-|------|------|------|------|
-| **通用技法 + 用户介入** | `pipeline/technique.py` | ✅ 完成 | 先验→执行→校准→复核；4 个介入点按 stage 精确匹配 |
-| **契约体系** | `pipeline/schemas/` | ✅ 完成 | 6 层统一契约（含 `level`/`building_id`/`level_base_y`/`SceneMesh.walls` 共享池） |
-| **LLM 接入管道** | `xasset/llm/` | ✅ 完成 | 薄翻译层（Anthropic 协议 + Ollama）；端点感知视觉检查 + `[Unsupported Image]` 与思考吃光 token 兜底 + `check_llm_ready()` 自检 |
-| **场景分类** | `scene/classify.py` | 🟡 L1 | `classify_scene` / `resolve_scene_type`（用户指定优先）；5/5 实测通过，缺系统样本集验证 |
-| **硬约束 & 国标** | `tools/constraint/` | ✅ 框架完成 | 7 条硬约束 + 22 条 GB 条款；99 套自有户型违规率 4.0% |
-| **软规则框架** | `tools/quality/` | 🟡 部分 | 3 条实现 + 12 条占位（待 layout 产出）；仅 house 有 `rules.json` |
-| **几何算法库** | `tools/geometry/` | ✅ 完成 | 轮廓跟踪/简化/正交化（含拓扑守卫）、ear-cut（已修 CW 索引 bug）、2D→3D 拉伸、整栋墙带并集偏移 `walls.py`（1111 行，37 测试） |
-| **可视化与评估** | `xasset/viz/` | ✅ 完成 | 真实 ppm 叠加对比图、扫描线精确多边形 IoU + 几何贪心匹配（替换了旧 AABB 近似） |
-| **数据源与外部数据** | `data/sources.json`、`external/` | 🟡 框架完成 | 失败根因已记录；**RPLAN / Structured3D 尚未申请，CubiCasa5K / OSM 尚未下载** |
-| **产品形态（CLI/页面/插件）** | `docs/debug-visualization.md` | ⬜ 未启动 | 旧失效 `debug/` 与 `products/` 已清理（~1070 行），待核心管线达 L2 后按契约重建 |
+### 1.1 成熟度总览
 
----
+| Stage \ 场景 | **house 室内** | **urban 城市** | **rural 乡村** | **mountain 山林** | **ocean 海洋** | **desert 沙漠** |
+|---|---|---|---|---|---|---|
+| **1. `understand`** | 🟡 **L1+** | 🟡 L1 | 🟡 L1 | 🟡 L1 | 🟡 L1 | 🟡 L1 |
+| **2. `geometry`** | 🟡 **L1+** | 🟡 L1 | 🟡 L1 | 🟡 L1（仅平板） | 🟡 L1 | 🟡 L1（仅平板） |
+| **3. `layout`** | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 |
+| **4. `surface`** | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 |
+| **5. `accessory`** | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 |
+| **6. `stylize`** | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 | ⬜ L0 |
 
-## 3. 已识别并直接纠正的不合理 / 不可行 / 预期质量差项（2026-12-21）
+### 1.2 逐 Stage 需求、场景差异与主要缺口
 
-详细分析见 [`docs/stages/understand-plan.md`](stages/understand-plan.md) §1：
+| Stage | 核心职责（不确定优先 LLM / 确定交算法） | 六类场景关键差异 | 当前主要缺口 |
+|---|---|---|---|
+| **1. `understand`** | 场景与输入分类 → 区域划分+语义+轮廓语义 → 用户自然语言调整 | house（房间/门窗/层高）；urban（道路/广场/绿地/建筑高）；rural（农田/村舍/起伏）；mountain（海拔跨度/软边界）；ocean（负水深/航道）；desert（沙丘起伏/软边界） | 语义波动（待改 SoM）；无独立真值 IoU；尺度靠猜；彩图/草图/航拍/透视实拍/文字未打通；轮廓开口语义全空；用户调整缺删/合/拆/改尺 |
+| **2. `geometry`** | 2D 轮廓+elevation → 3D 网格（结构意图 LLM / 几何拉伸与拓扑算法） | house（整栋共享墙带+多层楼板共享+门窗洞口）；urban/rural（贴地基底+建筑体块/屋顶/水盆）；mountain/ocean/desert（连续起伏高度场/海床/沙丘曲面） | 缺 OBJ/glTF 导出验收；不支持带洞多边形剖分；无门窗开洞布尔减；mountain/desert 仅水平平板，无连续起伏地形网格 |
+| **3. `layout`** | 区域主体摆放 + 开口要素落地（选品与意图 LLM / 碰撞与净宽求解） | house（家具组+门窗+12 条软规则）；urban（建筑/行道树/车位/日照消防）；rural（院落/果树/农田）；mountain（林木集群/坡度林线）；ocean（船只/礁石/吃水深）；desert（绿洲棕榈/营地） | 6 场景全 L0；缺轻量资产尺寸目录；缺 2D 布局可视化；house 12 条软规则占位未实现 |
+| **4. `surface`** | 表面覆盖与基底材质（选材与和谐度 LLM / 表面枚举与 UV 平铺算法） | house（地板/墙/顶）；urban（沥青/铺装/草坪/幕墙）；rural（耕土/泥路/瓦顶）；mountain（按坡度海拔混合）；ocean（水面着色/海床）；desert（波纹沙/砾石/岩面） | 6 场景全 L0；缺基础材质词表目录与覆盖完整性校验 |
+| **5. `accessory`** | 小尺度点缀散布（选品与密度 LLM / 泊松盘·沿边采样·支撑面防穿模） | house（依附桌面/墙面）；urban（沿道路边缘线性分布路灯长椅）；rural（院边聚类）；mountain/desert（自然泊松噪声）；ocean（浅滩/航道成对） | 6 场景全 L0；缺通用散布算法与与 `layout` 避让校验 |
+| **6. `stylize`** | 风格化：材质参数/灯光/相机（视觉基调 LLM / 参数映射与无遮挡机位） | house（窗光+室内主灯+1.6m 人眼视角）；urban（日光/夜景+街景/鸟瞰）；mountain/desert（大气雾/低角度强对比光）；ocean（水下衰减与焦散） | 6 场景全 L0；缺风格预设库与自动机位防遮挡算法 |
 
-| # | 原缺陷 / 不合理任务 | 为什么纠正 | 现行决定 |
-|---|--------------------|-----------|---------|
-| **C1** | 实拍照片用「8×8 网格让 LLM 选格子拼多边形」 | 混淆**透视视角**与**俯视平面图**，2D 照片格子不是俯视轮廓；且 8×8 极粗 | 区分俯视航拍（SAM+VLM）与第一人称透视照片（VLM 拓扑推理/布局估计→2D 俯视轮廓重建） |
-| **C2** | 纯 Python 零依赖硬做彩图颜色聚类、草图闭运算、通用室外分割 | 彩图家具/纹理/阴影必然过分割；草图断线闭运算会糊死门洞；把内核零依赖强加给视觉侧是自断双臂 | **依赖分层**：内核轻量，理解侧允许通过 optional-dependencies 接入 OpenCV / SAM 等成熟工具 |
-| **C3** | 九宫格自然语言方位词匹配给 mask 标类型 | 同图实测在 1/7~3/7 剧烈波动，频繁把客厅/卫生间错配 | 改用 **Set-of-Mark（编号叠加图 → VLM 按编号直接标类型并读图上文字）** |
-| **C4** | 用同源阈值 `gray>200` 的白空间算 IoU（`_measure_iou.py`） | 用分割器自己的假设评估自己（自证循环）+ 图外空白污染 | 删除临时脚本；改用**独立真值**（CubiCasa5K SVG / OSM / 精标样本） |
-| **C5** | 仅靠最大区域 = fallback `[8, 25]` m² 中值猜尺度 | 公寓与别墅全被缩成 ~17m²，面积误差不可能达标，连带破坏面积硬约束 | 升级为**三级尺度来源**（用户尺寸 > 图纸标注/参照物 > 带 `estimated` 标记的 fallback） |
-| **C6** | `mountain` / `desert` 默认继承 house 的 `ThresholdRegionSegmenter` | 室内黑白户型图阈值器不适用于自然地形图，传 `drawing` 会乱切 | 改为 `StubSegmenter`；诚实标明 5 室外场景为 L1 |
+### 1.3 横切基础设施缺口
 
----
-
-## 4. 按新推进范式排定的下一步（先调研/定标准，再分发）
-
-遵循 `docs/workflow.md`：每项先由主对话完成**调研与可行性评估 → 定契约与量化验收标准 → 确认重点**，再决定主线实施或分发 Subagent。
-
-### 近期主攻：**将 `understand` 从 L1 推进到 L2（高质量、可调整）**
-
-| 顺位 | 任务 | 性质 | 分发前主线门禁 |
-|------|------|------|--------------|
-| **P0-1** | **修 C6**：`mountain`/`desert` 默认分割器改为 `StubSegmenter`（+ 清理冗余 `data/wild/` 确认） | 缺陷修复 | 主线直接修并加回归测试 |
-| **P0-2** | **修 C3**：实现 **Set-of-Mark（编号叠加图）→ VLM 语义标注** | 质量核心 | 主线定叠加图格式、JSON schema、验收标准（样本图连续 3 次 ≥ 85%）→ 分发 Subagent |
-| **P0-3** | **修 C4**：调研并接入 **CubiCasa5K（免申请 SVG）** 小样本作为独立真值，跑出首个可信 IoU 基线 | 调研 + 数据 | 先只读调研获取方式与 SVG 格式 → 定转换契约 → 分发脚本 |
-| **P0-4** | **修 C5**：三级尺度来源（用户尺寸 / VLM 读图纸标注与门宽参照 / `scale_confidence` 标记） | 质量核心 | 主线定 `constraints` 与 `attrs.scale` 契约 → 分发 |
-| **P1-1** | **打通文字描述输入**：LLM 推空间拓扑（气泡图）→ 纯 Python 确定性 2D 布局求解器 | 新输入路线 | 主线定拓扑 schema 与验收标准（合法 100%、邻接 ≥ 85%、面积误差 ≤ 15%）→ 分发 |
-| **P1-2** | **只读调研**：彩色图纸 & 手绘草图的 OpenCV / SAM 本机（8GB 显存）可行性与实测对比 | **只读调研** | 先出调研报告与预期质量评估，确认后再立项实现 |
-| **P1-3** | **扩展用户调整**：在 `set_type` 基础上补「改尺度/层高、删除区域、合并区域」（含硬约束重检） | 能力补齐 | 主线定 `StructuredCorrection` 操作集契约 → 分发 |
-| **P2** | **`geometry` 可视化验收（OBJ 导出）** + 启动 **`layout` 阶段规划** | 下游推进 | 等 `understand` 核心质量达标后进入 |
+| 横切能力 | 现状 | 缺失影响 |
+|---|---|---|
+| **1. 统一分类→管线入口** | ✅ W1.1 已完成 | `Pipeline.run_auto()` 自动串联 `classify_scene` → 按场景分发，低置信/失败显式拒绝 |
+| **2. 独立评测真值集**（CubiCasa5K SVG / OSM） | ❌ 缺失 | 质量无法客观量化与防退化 |
+| **3. 3D 导出与可视化**（OBJ/glTF + layout 2D） | 仅 `understand` 有 2D 叠加图 | `geometry`/`layout` 无法目视验收 |
+| **4. 轻量资产 & 材质元数据库**（JSON 外置） | ❌ 缺失 | 阻塞 Wave 2 的 `layout`/`surface`/`accessory` |
 
 ---
 
-## 5. 技术演进备忘（2026-12）
+## 2. 已确认的 T 型四波次推进路线（Wave 1–4）
 
-架构只依赖标准 Anthropic Messages 协议 + Protocol 适配器，模型升级不破坏上层：
-- **DeepSeek（2026-10/11/12）**：V4.1-Flash-1017 降本提速；公司代理 `deepseek-v4-pro` 映射 `deepseek-flash` 支持看图（思考模式需给足 `max_tokens ≥ 3000`）；DeepSeek 官方端点只有 `deepseek-flash` 支持图（`deepseek-v4-pro` 会把图静默替换为 `[Unsupported Image]`，适配器已拦截）。
-- **OpenAI GPT-6.3 Astra & Skydive（2026-12-11 / 12-14）**：GPT-6.3 成本大幅下降且原生音视频理解，但代码/具身基准仍有 ~32% 失败率——**校准与硬约束兜底的价值不变**；Skydive 的流式边看边改交互对未来「产品形态阶段的实时用户介入」有参考价值。
-- **多用户商业代理**：已调研确认采用 **LiteLLM Gateway**（自托管 MIT，原生支持 `/v1/messages` + virtual keys + 计费限额 + BYOK），不自造轮子（详见 `docs/llm-environments.md`）。
+严格按 [workflow.md](workflow.md) 的 **M1–M4 四道门禁 + L0/L1A/L1B/L1C 各级分发** 执行：**先竖再横、先标杆后外扩，不把 L1 堆成山**。
+
+```
+Wave 1（当前）：夯实 understand（house 达 L2 + 补多类典型输入 + 可调整）
+      ↓
+Wave 2：纵贯 house 全六层标杆（understand → geometry → layout → surface → accessory → stylize，全链路 L2 + 3D 导出）
+      ↓
+Wave 3：横扩高价值室外场景（urban / rural 达 L2：视觉分割/OSM + 起伏/屋顶 + 复用 Wave 2 通用骨架）
+      ↓
+Wave 4：自然地貌深化（mountain / ocean / desert 连续地形/海床/沙丘曲面 + 产品形态 CLI/Web 封装）
+```
+
+### Wave 1 详细排期（当前执行波次）
+
+| 批次 | 任务 | 推进层级 | 退出门禁（M4 量化标准） | 状态 |
+|---|---|---|---|---|
+| **W1.1** | 修 C6（`mountain`/`desert` 改 `StubSegmenter`）+ 删冗余 `data/wild/` + 串联 `classify_scene` 到管线入口 | L0 主线直接做 | `mountain`/`desert` 不再用阈值分割器；`data/wild/` 无残留；`run_auto` 分类→分发跑通；全量测试绿 | ✅ 已完成 |
+| **W1.2** | **Set-of-Mark（编号叠加图）→ VLM 语义标注**（修 C3）+ **三级尺度来源**（修 C5） | L0 定契约 → **并行派 2 个 L1B Subagent** | 样本图 `region_type` 连续 3 次准确率 ≥ 85%；显式总面积误差 ≤ 5%，无依据标 `scale_confidence="estimated"` | ⏳ 契约就绪，待 M2 确认后派发 |
+| **W1.3** | **独立真值基线**（CubiCasa5K 免申请 SVG）+ **用户几何调整**（删/合并/改尺度+硬约束重检） | L1A 先调研真值 → **并行派 2 个 L1B Subagent** | ≥ 3 张真实户型图独立真值 IoU 出数；3 项调整实测生效且 100% 过硬约束 | ⬜ |
+| **W1.4** | **纯文字描述 → 拓扑 → 2D 布局生成** + **只读调研：彩图/草图/航拍 OpenCV & SAM 适配** | 并行：1 个 L1B（文字）+ 1 个 **L1A 只读调研**（视觉） | 文字 10 用例 100% 合法、邻接 ≥ 85%、面积误差 ≤ 15%；调研报告给出本机实测耗时/精度与选型 | ⬜ |
+| **W1.5** | 按 W1.4 调研结论落地 **彩图/草图/航拍视觉适配** + **透视实拍拓扑重建** | M1/M2 确认后再分发 | 覆盖主要典型输入，不支持形态 100% 显式拒绝 | ⬜ |
+
+### Wave 2–4 里程碑摘要
+- **Wave 2（house 全链路 L2 标杆）**：① `geometry` 补 OBJ/glTF 导出 + 带洞剖分 + 门窗开洞；② 建轻量资产/材质 JSON 元数据库；③ 实现 `layout`（LLM 意图 + 碰撞/净宽求解 + 12 条软规则 + 2D 布局图）；④ 实现场景无关的通用 `surface` / `accessory` / `stylize` 骨架并在 house 端到端产出完整可渲染 3D 场景。
+- **Wave 3（urban / rural 横扩到 L2）**：复用 Wave 1 视觉分割适配器与 OSM 真值；补连续地块起伏与建筑屋顶/路口；配置化接入 Wave 2 通用 `layout`/`surface`/`accessory`/`stylize` + 补室外专属约束（日照间距、消防通道、沿边路灯散布）。
+- **Wave 4（mountain / ocean / desert 深化 + 产品形态）**：补通用高度场/TIN 连续地形与曲面生成模块；复用通用表面混合与泊松散布；按契约封装 CLI / Web 交互页（含实时自然语言调整闭环）。
+
+---
+
+## 3. 已识别并直接纠正的 6 项不合理 / 不可行项（2026-12-21）
+
+| # | 原缺陷 / 不合理任务 | 纠正后方案 | 落实批次 |
+|---|---|---|---|
+| **C1** | 实拍照片用 8×8 网格让 LLM 选格子拼多边形（混淆透视与俯视） | 区分俯视航拍（SAM+VLM）与第一人称透视照片（VLM 拓扑推理/布局估计→俯视重建） | W1.4 / W1.5 |
+| **C2** | 纯 Python 零依赖硬做彩图颜色聚类/草图闭运算/通用室外分割 | **依赖分层**：内核轻量，理解侧允许通过 optional-dependencies 接入 OpenCV / SAM 等 | W1.4 / W1.5 |
+| **C3** | 九宫格自然语言方位词匹配给 mask 标类型（波动 1/7~3/7） | 改用 **Set-of-Mark（编号叠加图 → VLM 直接按号标注并读图上文字）** | **W1.2** |
+| **C4** | 同源阈值 `gray>200` 白空间自证 IoU（已删 `_measure_iou.py`） | 改用**独立真值**（CubiCasa5K SVG / OSM / 工具精标样本） | **W1.3** |
+| **C5** | 仅靠最大区域 = fallback `[8, 25]` m² 中值猜尺度 | **三级尺度来源**（用户尺寸 > 图纸标注/门宽参照 > 带 `estimated` 标记的 fallback） | **W1.2** |
+| **C6** | `mountain`/`desert` 误继 house `ThresholdRegionSegmenter`；冗余 `data/wild/` | 改为 `StubSegmenter`；删 `data/wild/`；5 室外场景如实标 L1 | ✅ **W1.1 已完成** |
+
+---
+
+## 4. 底座与技术演进备忘
+
+- **已有底座**：通用技法与 4 介入点（`technique.py`）、6 层统一契约（`schemas/`）、多环境 LLM 管道（`llm/`，含端点感知视觉检查与思考吃光 token 兜底）、场景分类器（`scene/classify.py`）、7 条硬约束 + 22 条 GB 国标（99 套自有户型违规率 4.0%）、几何库（轮廓/拓扑守卫/ear-cut/拉伸/`walls.py` 1111 行）、扫描线精确 IoU 与真实 ppm 叠加图（`viz/`）。
+- **模型演进（2026-12）**：公司代理 `deepseek-v4-pro` 映射 `deepseek-flash` 看图实测可用（`max_tokens ≥ 3000`）；DeepSeek 官方仅 `deepseek-flash` 支持图；GPT-6.3 Astra（2026-12-11）降本但仍有 ~32% 失败率，校验与约束价值不变；Skydive（2026-12-14）流式边看边改可供 Wave 4 实时交互参考；多用户商业代理确认采用自托管 **LiteLLM Gateway**（详见 `docs/llm-environments.md`）。
